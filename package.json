@@ -1,0 +1,33 @@
+{
+  "name": "ludo-nova",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ludo Nova — a polished online & offline 2v2 team Ludo game",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,client -c cyan,magenta \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "npm run dev -w server",
+    "dev:client": "npm run dev -w client",
+    "build": "npm run build -w client && npm run build -w server",
+    "start": "npm run start -w server",
+    "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w client",
+    "test": "npm run test -w shared && npm run test -w server",
+    "test:engine": "npm run test -w shared",
+    "test:server": "npm run test -w server",
+    "test:e2e": "npm run test:e2e -w client",
+    "db:start": "node scripts/local-pg.mjs start",
+    "db:stop": "node scripts/local-pg.mjs stop",
+    "db:status": "node scripts/local-pg.mjs status"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}
