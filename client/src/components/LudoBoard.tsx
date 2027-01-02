@@ -1,5 +1,6 @@
 import { useMemo, type CSSProperties } from 'react';
 import {
+  ARROW_DIRECTION_INDICATORS,
   ARROW_SHORTCUTS,
   BASE_QUADRANT,
   BASE_SLOTS,
@@ -31,43 +32,50 @@ const ARM_CELLS = getArmCells();
 const CELL_TRACK_INDEX = new Map<string, number>();
 MAIN_PATH.forEach(([col, row], index) => CELL_TRACK_INDEX.set(`${col},${row}`, index));
 
-/** Precomputed arrow glyph geometry, derived from the authoritative shared shortcut table. */
-const ARROW_GLYPHS = ARROW_SHORTCUTS.map((shortcut) => {
-  const [fromCol, fromRow] = MAIN_PATH[shortcut.fromTrack];
-  const [toCol, toRow] = MAIN_PATH[shortcut.toTrack];
-  const cx = fromCol + 0.5;
-  const cy = fromRow + 0.5;
-  let dx = toCol + 0.5 - cx;
-  let dy = toRow + 0.5 - cy;
-  const length = Math.hypot(dx, dy) || 1;
-  dx /= length;
-  dy /= length;
-  const tailX = cx - dx * 0.26;
-  const tailY = cy - dy * 0.26;
-  const tipX = cx + dx * 0.27;
-  const tipY = cy + dy * 0.27;
-  const headLength = 0.2;
-  const halfWidth = 0.17;
-  const baseX = tipX - dx * headLength;
-  const baseY = tipY - dy * headLength;
-  const perpX = -dy;
-  const perpY = dx;
-  const headPoints = [
-    `${tipX.toFixed(3)},${tipY.toFixed(3)}`,
-    `${(baseX + perpX * halfWidth).toFixed(3)},${(baseY + perpY * halfWidth).toFixed(3)}`,
-    `${(baseX - perpX * halfWidth).toFixed(3)},${(baseY - perpY * halfWidth).toFixed(3)}`,
-  ].join(' ');
+/** Rotation (degrees clockwise around the board center) that maps the base top/top-left arrow to each owner's arrow. */
+const ARROW_ROTATION_BY_COLOR: Record<Color, number> = {
+  yellow: 0,
+  blue: 90,
+  red: 180,
+  green: 270,
+};
+
+function svgPoint(x: number, y: number): string {
+  return `${x.toFixed(3)} ${y.toFixed(3)}`;
+}
+
+/**
+ * Reference-matching gray vector arrows, shown in Arrow Mode only.
+ * Base geometry is authored for the top arm (Yellow's curved U-arrow) and the
+ * top-left inner corner (diagonal marker 4 -> 5); the other three of each kind
+ * are exact 90-degree rotations around the board center (7.5, 7.5).
+ * Every coordinate is measured from the authoritative Ludo Star screenshot.
+ */
+const CURVED_ARROW = {
+  // Feather tail in trigger cell (6,1), semicircular arch through the outer track row (row 0),
+  // head in lane cell (7,1). Semicircle center (7.035, 0.684), radius 0.534 -> legs x = 6.501 / 7.569,
+  // arch peak v = 0.150. Measured from the reference top-arm fit (legs 0.501/1.569, peak ~0.15).
+  feather:
+    'M 6.5 1.25 C 6.555 1.29 6.62 1.35 6.66 1.46 L 6.66 1.63 L 6.5 1.56 L 6.34 1.63 L 6.34 1.46 C 6.38 1.35 6.445 1.29 6.5 1.25 Z',
+  shaft: 'M 6.501 1.31 L 6.501 0.684 A 0.534 0.534 0 0 1 7.569 0.684 L 7.569 1.5',
+  head: 'M 7.565 1.755 L 7.42 1.445 L 7.565 1.5 L 7.71 1.445 Z',
+};
+
+const DIAGONAL_ARROW = (() => {
+  const cornerX = 6;
+  const cornerY = 6;
+  const dx = Math.SQRT1_2;
+  const dy = -Math.SQRT1_2;
+  const point = (along: number, across = 0) =>
+    svgPoint(cornerX + dx * along - dy * across, cornerY + dy * along + dx * across);
   return {
-    ...shortcut,
-    col: fromCol,
-    row: fromRow,
-    tailX,
-    tailY,
-    tipX,
-    tipY,
-    headPoints,
+    // Spans two diagonally opposite white arm cells through the inner corner vertex:
+    // feather barbs reach along -0.90, head tip along +0.91.
+    feather: `M ${point(-0.51, 0.025)} L ${point(-0.6, 0.09)} L ${point(-0.68, 0.175)} L ${point(-0.86, 0.185)} L ${point(-0.9, 0.17)} L ${point(-0.85)} L ${point(-0.9, -0.17)} L ${point(-0.86, -0.185)} L ${point(-0.68, -0.175)} L ${point(-0.6, -0.09)} L ${point(-0.51, -0.025)} Z`,
+    shaft: `M ${point(-0.56)} L ${point(0.58)}`,
+    head: `M ${point(0.91)} L ${point(0.55, 0.16)} L ${point(0.595)} L ${point(0.55, -0.16)} Z`,
   };
-});
+})();
 
 /** Flat classic fills matched to the LUDO STAR reference board. */
 const CELL_FILL: Record<Color, string> = {
@@ -254,40 +262,6 @@ export function LudoBoard({
           );
         })}
 
-        {/* Arrow Mode shortcut tiles: neutral badge + directional arrow, drawn only on plain cells. */}
-        {ruleMode === 'arrow' &&
-          ARROW_GLYPHS.map((arrow) => (
-            <g
-              key={`arrow-${arrow.fromTrack}`}
-              className="board-arrow"
-              data-arrow-from={arrow.fromTrack}
-              data-arrow-to={arrow.toTrack}
-              data-arrow-steps={arrow.steps}
-            >
-              <title>{`Arrow shortcut: jump ${arrow.steps} steps forward`}</title>
-              <rect
-                x={arrow.col + 0.13}
-                y={arrow.row + 0.13}
-                width={0.74}
-                height={0.74}
-                rx={0.2}
-                fill="#e8f1ff"
-                stroke="#7d9cc9"
-                strokeWidth={0.035}
-              />
-              <line
-                x1={arrow.tailX}
-                y1={arrow.tailY}
-                x2={arrow.tipX}
-                y2={arrow.tipY}
-                stroke="#1d3f7a"
-                strokeWidth={0.105}
-                strokeLinecap="round"
-              />
-              <polygon points={arrow.headPoints} fill="#1d3f7a" />
-            </g>
-          ))}
-
         {/* White center with the LUDO STAR wordmark, matching the reference board. */}
         <g>
           <rect x="6" y="6" width="3" height="3" fill="#ffffff" stroke="#6e7683" strokeWidth={0.04} />
@@ -373,6 +347,41 @@ export function LudoBoard({
           );
         })}
       </div>
+
+      {/* Arrow Mode reference art: four color-specific curved shortcut arrows and four visual
+          corner-direction markers, drawn above the token layer (non-interactive) so tokens
+          never hide the arrow design. */}
+      {ruleMode === 'arrow' && (
+        <svg className="board-arrows" viewBox="0 0 15 15" aria-hidden="true">
+          {ARROW_SHORTCUTS.map((shortcut) => (
+            <g
+              key={`arrow-shortcut-${shortcut.color}`}
+              className="board-arrow board-arrow--shortcut"
+              data-arrow-from={shortcut.fromTrack}
+              data-arrow-to-pos={shortcut.toPos}
+              data-arrow-color={shortcut.color}
+              transform={`rotate(${ARROW_ROTATION_BY_COLOR[shortcut.color]} 7.5 7.5)`}
+            >
+              <path d={CURVED_ARROW.feather} className="board-arrow__fill board-arrow__feather" />
+              <path d={CURVED_ARROW.shaft} className="board-arrow__shaft board-arrow__shaft--curve" />
+              <path d={CURVED_ARROW.head} className="board-arrow__fill" />
+            </g>
+          ))}
+          {ARROW_DIRECTION_INDICATORS.map((indicator, index) => (
+            <g
+              key={`arrow-indicator-${indicator.fromTrack}`}
+              className="board-arrow board-arrow--indicator"
+              data-arrow-from={indicator.fromTrack}
+              data-arrow-to={indicator.toTrack}
+              transform={`rotate(${index * 90} 7.5 7.5)`}
+            >
+              <path d={DIAGONAL_ARROW.feather} className="board-arrow__fill board-arrow__feather" />
+              <path d={DIAGONAL_ARROW.shaft} className="board-arrow__shaft board-arrow__shaft--diagonal" />
+              <path d={DIAGONAL_ARROW.head} className="board-arrow__fill" />
+            </g>
+          ))}
+        </svg>
+      )}
     </div>
   );
 }

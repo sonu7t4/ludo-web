@@ -740,6 +740,43 @@
   pointer-events: none;
 }
 
+/* Arrow Mode board arrows: soft gray feathered SVG glyphs multiplied over the board, above the token layer, never interactive */
+.board-arrows {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  color: #3d4147;
+  opacity: 0.5;
+  mix-blend-mode: multiply;
+}
+
+.board-arrow__fill {
+  fill: currentColor;
+}
+
+.board-arrow__feather {
+  fill-opacity: 0.55;
+}
+
+.board-arrow__shaft {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  opacity: 0.78;
+}
+
+.board-arrow__shaft--curve {
+  stroke-width: 0.05;
+}
+
+.board-arrow__shaft--diagonal {
+  stroke-width: 0.04;
+}
+
 /* Landing target rings */
 .move-hint {
   position: absolute;
@@ -811,6 +848,14 @@
   box-shadow: 0 14px 28px -14px rgba(10, 30, 80, 0.85);
   animation: shortcutToastIn 0.28s ease both;
   pointer-events: none;
+}
+
+.shortcut-toast--forfeit {
+  border-color: rgba(255, 190, 150, 0.8);
+  background: linear-gradient(160deg, #c54a2c, #7f2615);
+  max-width: calc(100% - 1.5rem);
+  white-space: normal;
+  text-align: center;
 }
 
 @keyframes shortcutToastIn {

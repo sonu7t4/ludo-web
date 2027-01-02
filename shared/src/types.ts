@@ -7,6 +7,14 @@ export type GameMode = 'online' | 'private' | 'ai' | 'local' | 'practice';
 export type RuleMode = 'classic' | 'arrow';
 export type GamePhase = 'awaiting_roll' | 'awaiting_move' | 'finished';
 
+/**
+ * Explicit reasons an action can grant an extra roll. Keeping reasons separate
+ * lets rules, state sync and UI copy distinguish a six bonus from an Arrow Mode
+ * shortcut bonus (or multiple reasons occurring on the same action).
+ * `finish` is reserved for a finishing bonus rule; no RuleSet flag enables one today.
+ */
+export type BonusReason = 'six' | 'capture' | 'finish' | 'arrow';
+
 export const RULE_MODES: readonly RuleMode[] = ['classic', 'arrow'] as const;
 export const DEFAULT_RULE_MODE: RuleMode = 'classic';
 
@@ -138,8 +146,8 @@ export interface TokenState {
 export interface ShortcutHop {
   /** Main-track index of the arrow cell the token landed on. */
   fromTrack: number;
-  /** Main-track index where the arrow dropped the token. */
-  toTrack: number;
+  /** Main-track destination index, or null when the arrow drops the token into the owner's home lane. */
+  toTrack: number | null;
   /** Token position (relative to the mover's start) before the jump. */
   fromPos: number;
   /** Token position after the jump. */
@@ -198,6 +206,8 @@ export interface ActionLog {
   shortcuts?: ShortcutHop[];
   captured?: string[];
   legalCount?: number;
+  /** Extra-roll reasons granted by this action (empty when the turn passed). */
+  bonusReasons?: BonusReason[];
   events: GameEventType[];
 }
 
@@ -214,6 +224,12 @@ export interface GameState {
   dice: number | null;
   legalMoves: LegalMove[];
   consecutiveSixes: number;
+  /**
+   * Reasons the active player currently has a pending bonus roll (non-empty while
+   * awaiting_roll after a bonus was earned). Empty for a fresh turn, while moving,
+   * after the bonus roll has been taken, and when the game is finished.
+   */
+  bonusReasons: BonusReason[];
   /** Increments each time the active player changes (extra rolls keep the same turn number). */
   turnNumber: number;
   winnerTeam: TeamId | null;
@@ -234,6 +250,7 @@ export interface MoveResult {
   move: LegalMove;
   capturedTokens: TokenState[];
   extraRoll: boolean;
+  bonusReasons: BonusReason[];
   playerFinishedAll: boolean;
 }
 
@@ -243,6 +260,7 @@ export interface RollResult {
   forfeited: boolean;
   autoPassed: boolean;
   extraRoll: boolean;
+  bonusReasons: BonusReason[];
 }
 
 export interface EmoteDefinition {

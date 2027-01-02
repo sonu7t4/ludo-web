@@ -184,6 +184,6 @@ export function rulesToSummary(rules: RuleSet): string[] {
 
 export function ruleModeToSummary(ruleMode: RuleMode): string {
   return ruleMode === 'arrow'
-    ? 'Arrow shortcuts on the shared track (12 arrows)'
+    ? 'Arrow shortcuts into each player\'s home lane with an extra roll (4 curved arrows)'
     : 'Classic board — no arrow shortcuts';
 }

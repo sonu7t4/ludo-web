@@ -43,8 +43,9 @@ export function RulesContent({ ruleMode = 'classic' }: { ruleMode?: RuleMode }) 
           </div>
           <h4>Bonus rolls</h4>
           <p>
-            Rolling a <strong>6</strong> or capturing an opponent earns another roll. But{' '}
-            <strong>three sixes in a row</strong> forfeits the turn. No legal move? Your turn passes automatically.
+            Rolling a <strong>6</strong> or capturing an opponent earns another roll. In Arrow Mode, landing on your
+            own curved arrow also earns another roll. But <strong>three sixes in a row</strong> forfeits the turn. No
+            legal move? Your turn passes automatically.
           </p>
         </article>
         <article className="rule-card">
@@ -75,29 +76,27 @@ export function RulesContent({ ruleMode = 'classic' }: { ruleMode?: RuleMode }) 
             <ArrowUpRight size={18} /> Arrow Mode shortcuts
           </h4>
           <p>
-            Arrow squares on the shared track are shortcuts. After your dice move ends on an arrow square, that token
-            immediately follows the arrow to its destination. If it lands on another arrow, it follows that arrow too
-            (chains are capped and can never loop). Captures and safety are checked on the <strong>final</strong> square
-            where the token stops.
+            Each color has one curved arrow on the track, three squares before its home-lane entry (position{' '}
+            <strong>48</strong>). When your own token finishes its dice move exactly on that square, it automatically
+            jumps into the first square of <strong>your</strong> home lane (position <strong>51</strong>), skipping
+            positions 49 and 50 — and you receive an <strong>extra roll</strong>.
           </p>
           <p>
-            Arrows never start on colored start squares, safe stars, home-lane entries or home lanes, and an arrow jump
-            is ignored if it would enter a home lane. Dice, bonus rolls and turn order work exactly as in Classic.
+            Only the matching color can use a curved arrow, and only an exact landing activates it. Skipped squares are
+            never landed on, so tokens there are not captured; the jump ends on a safe home-lane square, which is
+            evaluated normally. Landing on a curved arrow earns one separate bonus roll (never two, even if the roll
+            was also a 6). The small corner arrows are visual direction guides only and never grant bonuses. Classic
+            Mode has no curved shortcuts and no arrow bonus turns.
           </p>
-          <div className="rules-arrow-diagram" aria-label="Arrow shortcut pattern relative to each color's start">
+          <div className="rules-arrow-diagram" aria-label="Arrow Mode rules summary">
             <span>
-              <strong>+2</strong> <ArrowUpRight size={13} /> <strong>+5</strong> <ArrowUpRight size={13} />{' '}
-              <strong>+8</strong> <em>(chain to the safe star)</em>
+              <strong>Curved arrow</strong> <ArrowUpRight size={13} /> own token lands on <strong>48</strong>{' '}
+              <ArrowUpRight size={13} /> own home lane <strong>51</strong>
             </span>
             <span>
-              <strong>+10</strong> <ArrowUpRight size={13} /> <strong>+12</strong> <em>(plain square)</em>
+              <strong>Corner arrows</strong> <em>direction guides only (normal +1 step)</em>
             </span>
           </div>
-          <p className="rules-arrow-caveat">
-            House-rule note: the authentic Ludo Star Arrow Mode layout could not be verified while building this
-            version, so Arrow Mode here uses this documented, symmetric shortcut layout on the Ludo Nova board. All
-            other rules are identical to Classic.
-          </p>
         </section>
       )}
 

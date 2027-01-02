@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AI_NAMES,
   DEFAULT_RULES,
+  START_INDEX,
   type GameState,
   type ProfileResponse,
   type RoomSnapshot,
@@ -451,23 +452,29 @@ describe('private rooms', () => {
         expect(final.state?.actionSeq).toBe(finalState.actionSeq);
       }
 
-      // Server snapshots confirm genuine shortcut hops were executed as authoritative moves.
+      // Server snapshots confirm genuine curved-arrow shortcut hops were executed as
+      // authoritative moves (owner-only, exact pos 48 -> first home-lane cell 51).
       const shortcutMoves = started.host.rooms.flatMap((room) => {
         const action = room.state?.lastAction;
         return action && action.type === 'move' && (action.shortcuts?.length ?? 0) > 0 ? [action] : [];
       });
       expect(shortcutMoves.length).toBeGreaterThan(0);
       for (const action of shortcutMoves) {
-        expect(action.shortcuts!.length).toBeLessThanOrEqual(8);
-        for (const hop of action.shortcuts!) {
-          expect(hop.toPos).toBeGreaterThan(hop.fromPos);
-          expect(hop.toPos).toBeLessThanOrEqual(50);
-          expect(hop.toTrack).toBe((hop.fromTrack + (hop.toPos - hop.fromPos)) % 52);
-        }
+        expect(action.shortcuts!.length).toBe(1);
+        const hop = action.shortcuts![0];
+        expect(hop.fromPos).toBe(48);
+        expect(hop.toPos).toBe(51);
+        expect(hop.toTrack).toBeNull();
+        expect(hop.fromTrack).toBe((START_INDEX[action.color] + 48) % 52);
+        expect(action.to).toBe(51);
         if ((action.from ?? -1) >= 0) {
           expect(action.path?.length).toBe((action.dice ?? 0) + (action.shortcuts?.length ?? 0));
         }
         expect(action.path?.at(-1)).toBe(action.to);
+        // Skipped cells 49-50 are never walked through.
+        expect(action.path).not.toContain(49);
+        expect(action.path).not.toContain(50);
+        expect(action.captured ?? []).toEqual([]);
       }
 
       // The finished match is recorded with its rule mode in profile history.
@@ -486,6 +493,15 @@ describe('private rooms', () => {
       expect(rematch.ruleMode).toBe('arrow');
       expect(rematch.state?.ruleMode).toBe('arrow');
       expect(rematch.state?.tokens.every((token) => token.pos === -1)).toBe(true);
+      // A rematch resets every per-turn counter/bonus field and starts fresh.
+      expect(rematch.state?.consecutiveSixes).toBe(0);
+      expect(rematch.state?.bonusReasons).toEqual([]);
+      expect(rematch.state?.actionSeq).toBe(0);
+      expect(rematch.state?.turnNumber).toBe(1);
+      expect(rematch.state?.currentColor).toBe('red');
+      expect(rematch.state?.phase).toBe('awaiting_roll');
+      expect(rematch.state?.dice).toBeNull();
+      expect(rematch.state?.lastAction).toBeNull();
     } finally {
       stops.forEach((stop) => stop());
       cleanup(clients);

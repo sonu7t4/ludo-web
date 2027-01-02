@@ -8,6 +8,7 @@ import {
   TEAMS,
   TURN_ORDER,
   type ActionLog,
+  type BonusReason,
   type Color,
   type GameConfig,
   type GameEventType,
@@ -123,6 +124,7 @@ export function createGame(config: GameConfig): GameState {
     dice: null,
     legalMoves: [],
     consecutiveSixes: 0,
+    bonusReasons: [],
     turnNumber: 1,
     winnerTeam: null,
     winnerColor: null,
@@ -209,8 +211,10 @@ export function computeLegalMoves(
       }
     }
 
-    // Arrow Mode: a token that finishes its dice steps on an arrow trigger follows the
-    // shortcut(s) before captures are evaluated. Home-lane / finish landings never trigger.
+    // Arrow Mode: a token that finishes its dice steps exactly on its own curved-arrow
+    // triggers (owner position 48) jumps into its own home lane (position 51) before
+    // captures are evaluated. Only the owner color triggers, and skipped positions 49
+    // and 50 are never landed on. Home-lane / finish landings never trigger.
     const shortcut = applyArrowShortcuts(color, rolledTarget, state.ruleMode ?? 'classic');
     const target = shortcut.to;
 
@@ -219,6 +223,8 @@ export function computeLegalMoves(
     else for (let p = token.pos + 1; p <= rolledTarget; p += 1) path.push(p);
     path.push(...shortcut.path);
 
+    // Captures are only evaluated on the final resting cell. Shortcut landings are in
+    // the mover's own (protected) home lane, so skipped / passed-over cells are spared.
     const captures: string[] = [];
     const landingTrack = trackIndexFor(color, target);
     if (landingTrack !== null) {
@@ -255,6 +261,7 @@ function cloneState(state: GameState): GameState {
     players: state.players.map((p) => ({ ...p })),
     tokens: state.tokens.map((t) => ({ ...t })),
     legalMoves: [],
+    bonusReasons: [...(state.bonusReasons ?? [])],
   };
 }
 
@@ -262,6 +269,7 @@ function passTurn(next: GameState, fromColor: Color): void {
   next.currentColor = getNextActiveColor(next.tokens, fromColor);
   next.turnNumber += 1;
   next.consecutiveSixes = 0;
+  next.bonusReasons = [];
   next.phase = 'awaiting_roll';
   next.dice = null;
   next.legalMoves = [];
@@ -292,13 +300,15 @@ export function applyRoll(state: GameState, dice: number): RollResult {
   next.actionSeq = seq;
   next.dice = dice;
   next.consecutiveSixes = streak;
+  // Taking a roll consumes any pending bonus roll.
+  next.bonusReasons = [];
 
   if (forfeits) {
     const events: GameEventType[] = ['three_sixes', 'turn_changed'];
     passTurn(next, color);
-    const log: ActionLog = { seq, type: 'roll', color, dice, legalCount: 0, events };
+    const log: ActionLog = { seq, type: 'roll', color, dice, legalCount: 0, bonusReasons: [], events };
     next.lastAction = log;
-    return { state: next, legalMoves: [], forfeited: true, autoPassed: true, extraRoll: false };
+    return { state: next, legalMoves: [], forfeited: true, autoPassed: true, extraRoll: false, bonusReasons: [] };
   }
 
   const legalMoves = computeLegalMoves(next, color, dice, next.tokens);
@@ -306,27 +316,44 @@ export function applyRoll(state: GameState, dice: number): RollResult {
     next.phase = 'awaiting_move';
     next.legalMoves = legalMoves;
     const events: GameEventType[] = ['move_required'];
-    next.lastAction = { seq, type: 'roll', color, dice, legalCount: legalMoves.length, events };
-    return { state: next, legalMoves, forfeited: false, autoPassed: false, extraRoll: false };
+    next.lastAction = { seq, type: 'roll', color, dice, legalCount: legalMoves.length, bonusReasons: [], events };
+    return { state: next, legalMoves, forfeited: false, autoPassed: false, extraRoll: false, bonusReasons: [] };
   }
 
   // No legal move with this roll.
   const events: GameEventType[] = ['no_moves'];
-  const extraRoll = dice === 6 && next.rules.sixGrantsExtraTurn;
+  const reasons: BonusReason[] = dice === 6 && next.rules.sixGrantsExtraTurn ? ['six'] : [];
+  const extraRoll = reasons.length > 0;
   next.phase = 'awaiting_roll';
   next.legalMoves = [];
 
   if (extraRoll) {
     // A six always earns another roll, even when it could not be used.
     next.dice = null;
+    next.bonusReasons = [...reasons];
     events.push('extra_roll');
   } else {
     passTurn(next, color);
     events.push('turn_changed');
   }
 
-  next.lastAction = { seq, type: 'roll', color, dice, legalCount: 0, events };
-  return { state: next, legalMoves: [], forfeited: false, autoPassed: !extraRoll, extraRoll };
+  next.lastAction = {
+    seq,
+    type: 'roll',
+    color,
+    dice,
+    legalCount: 0,
+    bonusReasons: extraRoll ? [...reasons] : [],
+    events,
+  };
+  return {
+    state: next,
+    legalMoves: [],
+    forfeited: false,
+    autoPassed: !extraRoll,
+    extraRoll,
+    bonusReasons: extraRoll ? reasons : [],
+  };
 }
 
 /** Applies a legal token move. Throws LudoRuleError for any illegal or stale action. */
@@ -385,6 +412,7 @@ export function applyMove(state: GameState, tokenId: string): MoveResult {
     next.dice = null;
     next.legalMoves = [];
     next.consecutiveSixes = 0;
+    next.bonusReasons = [];
     events.push('win');
     next.lastAction = {
       seq,
@@ -398,21 +426,33 @@ export function applyMove(state: GameState, tokenId: string): MoveResult {
       shortcuts: moveShortcuts,
       captured: [...move.captures],
       legalCount: state.legalMoves.length,
+      bonusReasons: [],
       events,
     };
-    return { state: next, move, capturedTokens, extraRoll: false, playerFinishedAll };
+    return { state: next, move, capturedTokens, extraRoll: false, bonusReasons: [], playerFinishedAll };
   }
 
-  const earnsSixBonus = dice === 6 && next.rules.sixGrantsExtraTurn;
-  const earnsCaptureBonus = move.captures.length > 0 && next.rules.captureGrantsExtraTurn;
+  // Collect every reason this move earns an extra roll, keeping them separate so
+  // rules/UI/sync can distinguish a six bonus from a curved-arrow bonus. Multiple
+  // reasons on one action still grant a single extra roll (no duplicate rolls).
+  const reasons: BonusReason[] = [];
+  if (dice === 6 && next.rules.sixGrantsExtraTurn) reasons.push('six');
+  if (move.captures.length > 0 && next.rules.captureGrantsExtraTurn) reasons.push('capture');
+  // Arrow Mode landing exactly on the owner's curved shortcut arrow. The shortcut
+  // resolver only produces hops in Arrow Mode for the owner's exact pos-48 landing,
+  // so diagonal indicators and Classic moves can never add this reason.
+  if (next.ruleMode === 'arrow' && move.shortcuts.length > 0) reasons.push('arrow');
   // A player who has just brought their fourth token home is done and cannot use a bonus roll.
-  const extraRoll = (earnsSixBonus || earnsCaptureBonus) && !playerFinishedAll;
+  const extraRoll = reasons.length > 0 && !playerFinishedAll;
 
   if (extraRoll) {
     next.phase = 'awaiting_roll';
     next.dice = null;
     next.legalMoves = [];
+    // Preserve a live six streak on a bonus roll; a non-six roll resets it.
+    // Taking a bonus roll never increments the streak by itself.
     next.consecutiveSixes = dice === 6 ? state.consecutiveSixes : 0;
+    next.bonusReasons = [...reasons];
     events.push('extra_roll');
   } else {
     passTurn(next, color);
@@ -431,10 +471,18 @@ export function applyMove(state: GameState, tokenId: string): MoveResult {
     shortcuts: moveShortcuts,
     captured: [...move.captures],
     legalCount: state.legalMoves.length,
+    bonusReasons: extraRoll ? [...reasons] : [],
     events,
   };
 
-  return { state: next, move, capturedTokens, extraRoll, playerFinishedAll };
+  return {
+    state: next,
+    move,
+    capturedTokens,
+    extraRoll,
+    bonusReasons: extraRoll ? reasons : [],
+    playerFinishedAll,
+  };
 }
 
 /** Convenience helper for tests and simulations: the colors that still have tokens to move. */
@@ -450,7 +498,7 @@ export function describeMove(state: Pick<GameState, 'tokens'>, move: LegalMove, 
   if (move.finishes) return `${label} sends a token home!`;
   if (move.shortcuts && move.shortcuts.length > 0) {
     const suffix = move.captures.length > 0 ? ` and captures ${move.captures.length} token${move.captures.length > 1 ? 's' : ''}!` : '.';
-    return `${label} follows an arrow shortcut to space ${move.to}${suffix}`;
+    return `${label} takes its arrow shortcut into the home lane${suffix}`;
   }
   if (move.captures.length > 0) return `${label} captures ${move.captures.length} token${move.captures.length > 1 ? 's' : ''}!`;
   return `${label} advances a token ${dice} step${dice > 1 ? 's' : ''}.`;

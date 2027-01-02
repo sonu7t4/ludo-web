@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ARROW_DIRECTION_INDICATORS,
   ARROW_SHORTCUTS,
   ARROW_SHORTCUT_BY_TRACK,
+  ARROW_TRIGGER_POS,
   BASE_POS,
   COLORS,
   FINISHED_POS,
+  FIRST_HOME_LANE_POS,
+  HOME_LANE_CELLS,
   LAST_TRACK_POS,
+  MAIN_PATH,
   MAX_ARROW_HOPS,
   SAFE_TRACK_INDICES,
   START_INDEX,
@@ -18,6 +23,7 @@ import {
   countTeamHome,
   createGame,
   describeMove,
+  isProtectedPosition,
   normalizeRuleMode,
   threatAtTrack,
   trackIndexFor,
@@ -27,7 +33,6 @@ import {
   type GameState,
   type PlayerConfig,
   type RuleMode,
-  type RuleSet,
   type ShortcutHop,
 } from '../src';
 
@@ -74,430 +79,459 @@ function rng(seed: number): () => number {
 }
 
 /**
- * Expected shortcut table, written out from the Arrow Mode spec:
- * per quadrant, relative to each color's start: +2→+5, +5→+8, +10→+12.
+ * Confirmed Ludo Star Arrow Mode shortcuts (docs/reference/ludo-star-arrow.png):
+ * one curved arrow per color, triggered only by its owner landing exactly on
+ * owner position 48, dropping into the first cell of its own home lane (pos 51).
  */
-const EXPECTED_RELATIVE_HOPS = [
-  { fromRel: 2, steps: 3 },
-  { fromRel: 5, steps: 3 },
-  { fromRel: 10, steps: 2 },
-] as const;
+const EXPECTED_SHORTCUTS: ReadonlyArray<{ color: Color; fromTrack: number; fromCell: readonly [number, number]; toCell: readonly [number, number] }> = [
+  { color: 'yellow', fromTrack: 9, fromCell: [6, 1], toCell: [7, 1] },
+  { color: 'blue', fromTrack: 22, fromCell: [13, 6], toCell: [13, 7] },
+  { color: 'red', fromTrack: 35, fromCell: [8, 13], toCell: [7, 13] },
+  { color: 'green', fromTrack: 48, fromCell: [1, 8], toCell: [1, 7] },
+];
 
-const EXPECTED_SHORTCUTS = COLORS.flatMap((color) =>
-  EXPECTED_RELATIVE_HOPS.map(({ fromRel, steps }) => ({
-    color,
-    fromTrack: (START_INDEX[color] + fromRel) % 52,
-    toTrack: (START_INDEX[color] + fromRel + steps) % 52,
-    steps,
-  })),
-);
+/** Visual-only diagonal corner arrows: each is the normal clockwise +1 step. */
+const EXPECTED_INDICATORS: ReadonlyArray<{ fromTrack: number; toTrack: number }> = [
+  { fromTrack: 4, toTrack: 5 },
+  { fromTrack: 17, toTrack: 18 },
+  { fromTrack: 30, toTrack: 31 },
+  { fromTrack: 43, toTrack: 44 },
+];
 
-const key = (s: { fromTrack: number; toTrack: number; steps: number }) => `${s.fromTrack}>${s.toTrack}:${s.steps}`;
+/** Trigger cells from the removed provisional 12-arrow layout; none may exist any more. */
+const OLD_PROVISIONAL_TRIGGERS = [2, 5, 10, 15, 18, 23, 28, 31, 36, 41, 44, 49];
+const HOME_ENTRY_TRACKS = [11, 24, 37, 50];
 
-/**
- * Independent reference resolver used as an oracle: walks the expected shortcut table
- * using only the literal +2/+5/+10 rule, stopping before the home lane.
- */
-function expectedResolution(color: Color, rawTarget: number): { to: number; hops: ShortcutHop[] } {
-  if (rawTarget < 0 || rawTarget > LAST_TRACK_POS) return { to: rawTarget, hops: [] };
-  let pos = rawTarget;
-  const hops: ShortcutHop[] = [];
-  const used = new Set<number>();
-  while (pos <= LAST_TRACK_POS) {
-    const rel = ((pos - 0) % 13 + 13) % 13; // arrow pattern repeats every 13 cells
-    const rule = EXPECTED_RELATIVE_HOPS.find((h) => h.fromRel === rel);
-    if (!rule) break;
-    const next = pos + rule.steps;
-    if (next > LAST_TRACK_POS) break;
-    const fromTrack = trackIndexFor(color, pos)!;
-    const toTrack = trackIndexFor(color, next)!;
-    if (used.has(fromTrack) || hops.length >= MAX_ARROW_HOPS) break;
-    used.add(fromTrack);
-    hops.push({ fromTrack, toTrack, fromPos: pos, toPos: next });
-    pos = next;
-  }
-  return { to: pos, hops };
+function expectedHop(color: Color): ShortcutHop {
+  return { fromTrack: (START_INDEX[color] + ARROW_TRIGGER_POS) % 52, toTrack: null, fromPos: 48, toPos: 51 };
 }
 
-/** All relative landing positions that sit on an arrow cell for any color. */
-const ARROW_LANDING_POSITIONS = [2, 5, 10, 15, 18, 23, 28, 31, 36, 41, 44, 49];
-
 describe('Arrow Mode board data', () => {
-  it('defines exactly 12 symmetric shortcuts (3 per quadrant) on plain shared-track cells', () => {
-    expect(ARROW_SHORTCUTS).toHaveLength(12);
-    expect(ARROW_SHORTCUTS.map(key).sort()).toEqual(EXPECTED_SHORTCUTS.map(key).sort());
-    expect(new Set(ARROW_SHORTCUTS.map((s) => s.fromTrack)).size).toBe(12);
-    expect(ARROW_SHORTCUT_BY_TRACK.size).toBe(12);
+  it('defines exactly four verified color-specific curved-arrow shortcuts', () => {
+    expect(ARROW_TRIGGER_POS).toBe(48);
+    expect(FIRST_HOME_LANE_POS).toBe(51);
+    expect(MAX_ARROW_HOPS).toBe(1);
+    expect(ARROW_SHORTCUTS).toHaveLength(4);
+    expect(ARROW_SHORTCUT_BY_TRACK.size).toBe(4);
+    expect(
+      ARROW_SHORTCUTS.map(({ color, fromTrack, fromPos, toPos, steps }) => ({ color, fromTrack, fromPos, toPos, steps })),
+    ).toEqual(
+      EXPECTED_SHORTCUTS.map(({ color, fromTrack }) => ({
+        color,
+        fromTrack,
+        fromPos: 48,
+        toPos: 51,
+        steps: 3,
+      })),
+    );
 
-    for (const shortcut of ARROW_SHORTCUTS) {
-      // Never on a colored start or star cell.
-      expect(STAR_TRACK_INDICES.has(shortcut.fromTrack)).toBe(false);
-      expect(SAFE_TRACK_INDICES.has(shortcut.fromTrack)).toBe(false);
-      // Never triggers on a cell the token cannot stand on or leaves the board.
-      expect(shortcut.toTrack).toBe((shortcut.fromTrack + shortcut.steps) % 52);
-      expect(shortcut.steps).toBeLessThanOrEqual(6);
-      // Starts and home entries are not arrow cells.
-      expect(Object.values(START_INDEX)).not.toContain(shortcut.fromTrack);
-      expect([11, 24, 37, 50]).not.toContain(shortcut.fromTrack);
+    for (const expected of EXPECTED_SHORTCUTS) {
+      const shortcut = ARROW_SHORTCUT_BY_TRACK.get(expected.fromTrack);
+      expect(shortcut).toEqual({
+        color: expected.color,
+        fromTrack: expected.fromTrack,
+        fromPos: 48,
+        toPos: 51,
+        steps: 3,
+      });
+      expect(ARROW_SHORTCUT_BY_TRACK.get(expected.fromTrack)?.color).toBe(expected.color);
+
+      // Physical geometry: trigger cell matches MAIN_PATH, destination is the owner's first home-lane cell.
+      expect(MAIN_PATH[expected.fromTrack]).toEqual(expected.fromCell);
+      expect((START_INDEX[expected.color] + 48) % 52).toBe(expected.fromTrack);
+      expect(HOME_LANE_CELLS[expected.color][0]).toEqual(expected.toCell);
+      expect(expected.toCell).not.toEqual(expected.fromCell);
+      expect(trackIndexFor(expected.color, 51)).toBeNull();
+
+      // Trigger cells are plain shared-track cells: never starts, stars, entries or safe cells.
+      expect(SAFE_TRACK_INDICES.has(expected.fromTrack)).toBe(false);
+      expect(STAR_TRACK_INDICES.has(expected.fromTrack)).toBe(false);
+      expect(Object.values(START_INDEX)).not.toContain(expected.fromTrack);
+      expect(HOME_ENTRY_TRACKS).not.toContain(expected.fromTrack);
+    }
+
+    // Each trigger cell belongs to a different owner and color.
+    expect(new Set(ARROW_SHORTCUTS.map((s) => s.fromTrack)).size).toBe(4);
+    expect(new Set(ARROW_SHORTCUTS.map((s) => s.color)).size).toBe(4);
+  });
+
+  it('removes every trigger cell from the old provisional 12-arrow layout', () => {
+    for (const oldTrack of OLD_PROVISIONAL_TRIGGERS) {
+      expect(ARROW_SHORTCUT_BY_TRACK.has(oldTrack)).toBe(false);
+    }
+    const triggerTracks = ARROW_SHORTCUTS.map((s) => s.fromTrack).sort((a, b) => a - b);
+    expect(triggerTracks).toEqual([9, 22, 35, 48]);
+  });
+
+  it('keeps the four diagonal corner arrows as shared, visual-only +1 direction indicators', () => {
+    expect(ARROW_DIRECTION_INDICATORS).toEqual(EXPECTED_INDICATORS);
+    expect(ARROW_DIRECTION_INDICATORS).toHaveLength(4);
+    const triggerTracks = new Set(ARROW_SHORTCUTS.map((s) => s.fromTrack));
+
+    for (const indicator of ARROW_DIRECTION_INDICATORS) {
+      expect('color' in indicator).toBe(false);
+      expect(indicator.toTrack).toBe(indicator.fromTrack + 1);
+      expect(indicator.fromTrack).toBeGreaterThanOrEqual(0);
+      expect(indicator.toTrack).toBeLessThanOrEqual(LAST_TRACK_POS);
+      expect(triggerTracks.has(indicator.fromTrack)).toBe(false);
+      expect(triggerTracks.has(indicator.toTrack)).toBe(false);
+      // Every color can land on the corner cell with an ordinary dice move.
+      for (const color of COLORS) {
+        const rel = (indicator.toTrack - START_INDEX[color] + 52) % 52;
+        expect(rel).toBeGreaterThan(0);
+        expect(rel).toBeLessThanOrEqual(LAST_TRACK_POS);
+        expect(trackIndexFor(color, rel)).toBe(indicator.toTrack);
+      }
+    }
+    expect(new Set(ARROW_DIRECTION_INDICATORS.flatMap((i) => [i.fromTrack, i.toTrack])).size).toBe(8);
+  });
+});
+
+describe('applyArrowShortcuts', () => {
+  it('jumps an owner token landing exactly on position 48 into the first home-lane cell (51)', () => {
+    for (const color of COLORS) {
+      const res = applyArrowShortcuts(color, 48, 'arrow');
+      expect(res.to).toBe(51);
+      expect(res.path).toEqual([51]);
+      expect(res.shortcuts).toEqual([expectedHop(color)]);
+      expect(res.shortcuts[0].toTrack).toBeNull();
+      expect(trackIndexFor(color, res.to)).toBeNull();
+      expect(HOME_LANE_CELLS[color][0]).toEqual(EXPECTED_SHORTCUTS.find((s) => s.color === color)!.toCell);
     }
   });
 
-  it('returns raw targets unchanged in Classic mode and for off-board targets', () => {
+  it('returns every non-48 landing unchanged in Arrow Mode', () => {
+    for (const color of COLORS) {
+      for (let raw = -2; raw <= FINISHED_POS; raw += 1) {
+        if (raw === 48) continue;
+        const res = applyArrowShortcuts(color, raw, 'arrow');
+        expect(res).toEqual({ to: raw, path: [], shortcuts: [] });
+      }
+    }
+    // Explicitly include diagonal markers, skipped cells, the entry cell and home lane.
+    for (const raw of [4, 5, 17, 18, 30, 31, 43, 44, 47, 49, 50, 51, 52, 55, 56]) {
+      for (const color of COLORS) {
+        expect(applyArrowShortcuts(color, raw, 'arrow')).toEqual({ to: raw, path: [], shortcuts: [] });
+      }
+    }
+  });
+
+  it('returns raw targets unchanged in Classic mode and with the default rule mode', () => {
     for (const color of COLORS) {
       for (let raw = -2; raw <= FINISHED_POS; raw += 1) {
         expect(applyArrowShortcuts(color, raw, 'classic')).toEqual({ to: raw, path: [], shortcuts: [] });
         expect(applyArrowShortcuts(color, raw)).toEqual({ to: raw, path: [], shortcuts: [] });
       }
-      for (const raw of [-1, 51, 52, 56]) {
-        expect(applyArrowShortcuts(color, raw, 'arrow')).toEqual({ to: raw, path: [], shortcuts: [] });
-      }
-    }
-  });
-});
-
-describe('applyArrowShortcuts', () => {
-  it('chains +2 → +5 → +8 onto the quadrant safe star for every color', () => {
-    for (const color of COLORS) {
-      const start = START_INDEX[color];
-      const res = applyArrowShortcuts(color, 2, 'arrow');
-      expect(res.to).toBe(8);
-      expect(res.path).toEqual([5, 8]);
-      expect(res.shortcuts).toEqual([
-        { fromTrack: (start + 2) % 52, toTrack: (start + 5) % 52, fromPos: 2, toPos: 5 },
-        { fromTrack: (start + 5) % 52, toTrack: (start + 8) % 52, fromPos: 5, toPos: 8 },
-      ]);
-      // The final resting cell is the colored star square 8 steps after the start.
-      expect(SAFE_TRACK_INDICES.has(trackIndexFor(color, res.to)!)).toBe(true);
-      expect(STAR_TRACK_INDICES.has(trackIndexFor(color, res.to)!)).toBe(true);
     }
   });
 
-  it('maps +5 → +8 and +10 → +12 for every color', () => {
-    for (const color of COLORS) {
-      const start = START_INDEX[color];
-      const fromFive = applyArrowShortcuts(color, 5, 'arrow');
-      expect(fromFive.to).toBe(8);
-      expect(fromFive.path).toEqual([8]);
-      expect(fromFive.shortcuts).toEqual([
-        { fromTrack: (start + 5) % 52, toTrack: (start + 8) % 52, fromPos: 5, toPos: 8 },
-      ]);
-
-      const fromTen = applyArrowShortcuts(color, 10, 'arrow');
-      expect(fromTen.to).toBe(12);
-      expect(fromTen.path).toEqual([12]);
-      expect(fromTen.shortcuts).toEqual([
-        { fromTrack: (start + 10) % 52, toTrack: (start + 12) % 52, fromPos: 10, toPos: 12 },
-      ]);
-    }
-  });
-
-  it('resolves every landing position for every color to the expected destination', () => {
-    for (const color of COLORS) {
-      for (let raw = 0; raw <= LAST_TRACK_POS; raw += 1) {
-        const res = applyArrowShortcuts(color, raw, 'arrow');
-        const expected = expectedResolution(color, raw);
-        expect(res.to).toBe(expected.to);
-        expect(res.shortcuts).toEqual(expected.hops);
-        expect(res.path).toEqual(expected.hops.map((h) => h.toPos));
-        if (raw === 49) {
-          // Landing on the arrow just before the home lane never jumps into the lane.
-          expect(res.to).toBe(49);
-          expect(res.shortcuts).toEqual([]);
+  it('only lets the owner color activate an arrow — other colors on the same cell are untouched', () => {
+    for (const { color: owner, fromTrack } of EXPECTED_SHORTCUTS) {
+      for (const color of COLORS) {
+        const rel = (fromTrack - START_INDEX[color] + 52) % 52;
+        expect(trackIndexFor(color, rel)).toBe(fromTrack);
+        const res = applyArrowShortcuts(color, rel, 'arrow');
+        if (color === owner) {
+          expect(rel).toBe(48);
+          expect(res.to).toBe(51);
+          expect(res.shortcuts).toEqual([expectedHop(owner)]);
+        } else {
+          expect(rel).not.toBe(48);
+          expect(res).toEqual({ to: rel, path: [], shortcuts: [] });
         }
       }
     }
   });
 
-  it('stays within the hop cap, never repeats a trigger cell and always moves clockwise', () => {
-    expect(MAX_ARROW_HOPS).toBe(8);
+  it('never chains and always satisfies hop invariants (single hop into the home lane only)', () => {
     for (const color of COLORS) {
-      for (let raw = 0; raw <= LAST_TRACK_POS; raw += 1) {
+      for (let raw = -1; raw <= FINISHED_POS; raw += 1) {
         const res = applyArrowShortcuts(color, raw, 'arrow');
         expect(res.shortcuts.length).toBeLessThanOrEqual(MAX_ARROW_HOPS);
-        const triggers = res.shortcuts.map((h) => h.fromTrack);
-        expect(new Set(triggers).size).toBe(triggers.length);
-        expect(res.to).toBeGreaterThanOrEqual(raw);
-        expect(res.to).toBeLessThanOrEqual(LAST_TRACK_POS);
-        let cursor = raw;
-        for (const hop of res.shortcuts) {
-          expect(hop.fromPos).toBe(cursor);
-          expect(hop.toPos).toBeGreaterThan(hop.fromPos);
-          expect(hop.toTrack).toBe(trackIndexFor(color, hop.toPos));
-          cursor = hop.toPos;
+        if (raw === 48) {
+          expect(res.to).toBe(51);
+          expect(res.path).toEqual([51]);
+          expect(res.shortcuts).toEqual([expectedHop(color)]);
+          expect(res.shortcuts[0].toPos).toBe(FIRST_HOME_LANE_POS);
+          expect(res.shortcuts[0].toPos).toBeGreaterThan(LAST_TRACK_POS);
+          expect(res.shortcuts[0].toTrack).toBeNull();
+        } else {
+          expect(res.to).toBe(raw);
+          expect(res.path).toEqual([]);
+          expect(res.shortcuts).toEqual([]);
         }
-        expect(cursor).toBe(res.to);
       }
     }
   });
 });
 
 describe('Arrow Mode engine integration', () => {
-  it('applies the shortcut when landing on each of the 12 arrow cells (all four colors)', () => {
+  it('applies each color curve for every dice face that ends exactly on position 48', () => {
     for (const color of COLORS) {
-      for (const raw of ARROW_LANDING_POSITIONS) {
-        const state = place(turnOf(arrowGame(), color), { [`${color}-0`]: raw - 1 });
-        const rolled = applyRoll(state, 1);
+      const hop = expectedHop(color);
+      for (let dice = 1; dice <= 6; dice += 1) {
+        const from = 48 - dice;
+        const state = place(turnOf(arrowGame(), color), { [`${color}-0`]: from });
+        const rolled = applyRoll(state, dice);
         const move = rolled.legalMoves.find((m) => m.tokenId === `${color}-0`)!;
         expect(move).toBeDefined();
-        const expected = expectedResolution(color, raw);
-        expect(move.to).toBe(expected.to);
-        expect(move.shortcuts).toEqual(expected.hops);
-        expect(move.path).toEqual([raw, ...expected.hops.map((h) => h.toPos)]);
-        if (raw === 49) {
-          // The last arrow cell before the home lane is ignored when it would jump into the lane.
-          expect(move.to).toBe(49);
-          expect(move.shortcuts).toEqual([]);
-        } else {
-          expect(move.shortcuts.length).toBeGreaterThan(0);
+        expect(move.from).toBe(from);
+        expect(move.to).toBe(51);
+        expect(move.finishes).toBe(false);
+        expect(move.captures).toEqual([]);
+        expect(move.shortcuts).toEqual([hop]);
+        expect(move.path).toEqual([...Array.from({ length: dice }, (_, i) => from + 1 + i), 51]);
+        // The jump skips owner positions 49 and 50 entirely; the animation never walks through them.
+        expect(move.path.slice(0, -1).at(-1)).toBe(48);
+        expect(move.path).not.toContain(49);
+        expect(move.path).not.toContain(50);
+
+        const applied = applyMove(rolled.state, `${color}-0`);
+        expect(applied.state.tokens.find((t) => t.id === `${color}-0`)!.pos).toBe(51);
+        expect(applied.state.lastAction).toMatchObject({
+          type: 'move',
+          color,
+          from,
+          to: 51,
+          path: move.path,
+          shortcuts: [hop],
+          captured: [],
+        });
+        expect(applied.capturedTokens).toEqual([]);
+        // Arrow Mode: landing on the owner's curved arrow always grants an extra
+        // turn. A six adds its own separate reason but never a second bonus roll.
+        const expectedReasons = dice === 6 ? ['six', 'arrow'] : ['arrow'];
+        expect(applied.extraRoll).toBe(true);
+        expect(applied.bonusReasons).toEqual(expectedReasons);
+        expect(applied.state.bonusReasons).toEqual(expectedReasons);
+        expect(applied.state.lastAction?.bonusReasons).toEqual(expectedReasons);
+        expect(applied.state.currentColor).toBe(color);
+        expect(applied.state.phase).toBe('awaiting_roll');
+        expect(applied.state.consecutiveSixes).toBe(dice === 6 ? 1 : 0);
+      }
+    }
+  });
+
+  it('triggers only on exact landing at 48 — not before, after, while passing over, or from the arrow cell itself', () => {
+    for (const color of COLORS) {
+      const cases: Array<{ from: number; dice: number; expected: number; path: number[] }> = [
+        { from: 46, dice: 1, expected: 47, path: [47] },
+        { from: 47, dice: 2, expected: 49, path: [48, 49] },
+        { from: 47, dice: 3, expected: 50, path: [48, 49, 50] },
+        { from: 47, dice: 4, expected: 51, path: [48, 49, 50, 51] },
+        { from: 48, dice: 1, expected: 49, path: [49] },
+        { from: 48, dice: 2, expected: 50, path: [49, 50] },
+        { from: 49, dice: 1, expected: 50, path: [50] },
+        { from: 50, dice: 1, expected: 51, path: [51] },
+      ];
+      for (const c of cases) {
+        const rolled = applyRoll(place(turnOf(arrowGame(), color), { [`${color}-0`]: c.from }), c.dice);
+        const move = rolled.legalMoves.find((m) => m.tokenId === `${color}-0`)!;
+        expect(move.to).toBe(c.expected);
+        expect(move.path).toEqual(c.path);
+        expect(move.shortcuts).toEqual([]);
+      }
+    }
+  });
+
+  it('never activates another color’s curved arrow when landing on its physical cell', () => {
+    for (const { color: owner, fromTrack } of EXPECTED_SHORTCUTS) {
+      for (const color of COLORS) {
+        if (color === owner) continue;
+        const rel = (fromTrack - START_INDEX[color] + 52) % 52;
+        expect(rel).toBeGreaterThan(0);
+        expect(rel).not.toBe(48);
+        const state = place(turnOf(arrowGame(), color), { [`${color}-0`]: rel - 1 });
+        const rolled = applyRoll(state, 1);
+        const move = rolled.legalMoves.find((m) => m.tokenId === `${color}-0`)!;
+        expect(trackIndexFor(color, rel)).toBe(fromTrack);
+        expect(move.to).toBe(rel);
+        expect(move.path).toEqual([rel]);
+        expect(move.shortcuts).toEqual([]);
+        expect(move.captures).toEqual([]);
+
+        const applied = applyMove(rolled.state, `${color}-0`);
+        expect(applied.state.tokens.find((t) => t.id === `${color}-0`)!.pos).toBe(rel);
+        expect(trackIndexFor(color, rel)).toBe(fromTrack);
+      }
+    }
+  });
+
+  it('spares every token on the arrow cell and skipped cells 49–50, and captures nothing on the home-lane destination', () => {
+    for (const { color: owner, fromTrack } of EXPECTED_SHORTCUTS) {
+      // The previous color in turn order shares positions 9, 10, 11 with the owner's 48, 49, 50.
+      const opponent = COLORS[(COLORS.indexOf(owner) + 3) % 4];
+      const oppTrigger = (fromTrack - START_INDEX[opponent] + 52) % 52;
+      expect(oppTrigger).toBe(9);
+      expect(trackIndexFor(opponent, oppTrigger)).toBe(fromTrack);
+      expect(trackIndexFor(opponent, oppTrigger + 1)).toBe((fromTrack + 1) % 52);
+      expect(trackIndexFor(opponent, oppTrigger + 2)).toBe((fromTrack + 2) % 52);
+
+      const state = place(turnOf(arrowGame(), owner), {
+        [`${owner}-0`]: 47,
+        [`${opponent}-0`]: oppTrigger, // standing on the arrow trigger cell (owner pos 48)
+        [`${opponent}-1`]: oppTrigger + 1, // standing on skipped owner pos 49
+        [`${opponent}-2`]: oppTrigger + 2, // standing on skipped owner pos 50 (entry cell)
+        [`${opponent}-3`]: 52, // waiting safely in its own home lane
+      });
+      const rolled = applyRoll(state, 1);
+      const move = rolled.legalMoves.find((m) => m.tokenId === `${owner}-0`)!;
+      expect(move.to).toBe(51);
+      expect(move.captures).toEqual([]);
+      expect(move.shortcuts).toEqual([expectedHop(owner)]);
+      expect(move.path).toEqual([48, 51]);
+
+      const applied = applyMove(rolled.state, `${owner}-0`);
+      const pos = (id: string) => applied.state.tokens.find((t) => t.id === id)!.pos;
+      expect(pos(`${owner}-0`)).toBe(51);
+      expect(pos(`${opponent}-0`)).toBe(oppTrigger);
+      expect(pos(`${opponent}-1`)).toBe(oppTrigger + 1);
+      expect(pos(`${opponent}-2`)).toBe(oppTrigger + 2);
+      expect(pos(`${opponent}-3`)).toBe(52);
+      expect(applied.capturedTokens).toEqual([]);
+      expect(applied.state.lastAction?.captured).toEqual([]);
+      expect(applied.state.lastAction?.path).toEqual([48, 51]);
+      expect(applied.state.lastAction?.events).not.toContain('capture');
+      // Arrow landing grants an extra turn (Arrow Mode only) even on a non-six.
+      expect(applied.extraRoll).toBe(true);
+      expect(applied.bonusReasons).toEqual(['arrow']);
+      expect(applied.state.bonusReasons).toEqual(['arrow']);
+      expect(applied.state.currentColor).toBe(owner);
+      expect(applied.state.phase).toBe('awaiting_roll');
+    }
+  });
+
+  it('evaluates the home-lane destination normally: protected, not finished, and still capturable never', () => {
+    for (const color of COLORS) {
+      // Even with safe cells disabled, a home lane is protected and cannot be captured.
+      const openState = place(turnOf(arrowGame({ rules: { safeCells: false } }), color), { [`${color}-0`]: 47 });
+      const rolled = applyRoll(openState, 1);
+      const move = rolled.legalMoves.find((m) => m.tokenId === `${color}-0`)!;
+      expect(move.to).toBe(51);
+      expect(move.finishes).toBe(false);
+      expect(move.captures).toEqual([]);
+      expect(isProtectedPosition(color, move.to, rolled.state.rules)).toBe(true);
+      expect(trackIndexFor(color, move.to)).toBeNull();
+
+      const applied = applyMove(rolled.state, `${color}-0`);
+      expect(applied.state.tokens.find((t) => t.id === `${color}-0`)!.pos).toBe(51);
+      expect(applied.playerFinishedAll).toBe(false);
+      expect(applied.state.phase).toBe('awaiting_roll');
+    }
+  });
+
+  it('leaves every position/dice combination valid and never creates a chain or invalid lane jump', () => {
+    for (const color of COLORS) {
+      for (let pos = 0; pos < FINISHED_POS; pos += 1) {
+        for (let dice = 1; dice <= 6; dice += 1) {
+          const state = place(arrowGame(), { [`${color}-0`]: pos });
+          // Other tokens stay in base and may enter on a six; isolate the placed token.
+          const ownMoves = computeLegalMoves(state, color, dice).filter((m) => m.tokenId === `${color}-0`);
+          const raw = pos + dice;
+          if (raw > FINISHED_POS) {
+            // exactRollToFinish is on by default, so overshooting has no move.
+            expect(ownMoves).toEqual([]);
+            continue;
+          }
+          expect(ownMoves).toHaveLength(1);
+          const move = ownMoves[0];
+          expect(move.to).toBeGreaterThanOrEqual(0);
+          expect(move.to).toBeLessThanOrEqual(FINISHED_POS);
+          if (raw === 48) {
+            expect(move.to).toBe(51);
+            expect(move.shortcuts).toEqual([expectedHop(color)]);
+            expect(move.path).toEqual([...Array.from({ length: dice }, (_, i) => pos + 1 + i), 51]);
+            expect(move.path).not.toContain(49);
+            expect(move.path).not.toContain(50);
+            expect(move.captures).toEqual([]);
+          } else {
+            expect(move.to).toBe(raw);
+            expect(move.shortcuts).toEqual([]);
+            expect(move.path).toEqual(Array.from({ length: dice }, (_, i) => pos + 1 + i));
+          }
         }
       }
     }
   });
 
-  it('triggers shortcuts regardless of which dice face reaches the arrow cell', () => {
-    // Red-0 at 9 + 6 = 15 (arrow) → 18 (arrow) → 21 (safe star).
-    const state = place(turnOf(arrowGame(), 'red'), { 'red-0': 9 });
-    const rolled = applyRoll(state, 6);
-    const move = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    expect(move.to).toBe(21);
-    expect(move.path).toEqual([10, 11, 12, 13, 14, 15, 18, 21]);
-    expect(move.shortcuts.map((h) => [h.fromPos, h.toPos])).toEqual([
-      [15, 18],
-      [18, 21],
-    ]);
-    // Classic mode with the same roll stops at 15.
-    const classic = applyRoll(place(turnOf(makeGame(), 'red'), { 'red-0': 9 }), 6);
-    const classicMove = classic.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    expect(classicMove.to).toBe(15);
-    expect(classicMove.shortcuts).toEqual([]);
-    expect(classicMove.path).toEqual([10, 11, 12, 13, 14, 15]);
-  });
-
-  it('never lets a shortcut jump into the home lane or overflow past the track', () => {
-    // Green lands on track 49 (red's +10 → +12 arrow) at pos 49; jumping would be pos 51 (green lane).
-    const greenState = place(turnOf(arrowGame(), 'green'), { 'green-0': 48 });
-    const greenRolled = applyRoll(greenState, 1);
-    const greenMove = greenRolled.legalMoves.find((m) => m.tokenId === 'green-0')!;
-    expect(greenMove.to).toBe(49);
-    expect(greenMove.shortcuts).toEqual([]);
-    expect(greenMove.path).toEqual([49]);
-
-    // The same physical cell for Yellow (pos 36) is a legal shortcut to pos 38, still on the track.
-    const yellowState = place(turnOf(arrowGame(), 'yellow'), { 'yellow-0': 35 });
-    const yellowRolled = applyRoll(yellowState, 1);
-    const yellowMove = yellowRolled.legalMoves.find((m) => m.tokenId === 'yellow-0')!;
-    expect(trackIndexFor('yellow', 36)).toBe(49);
-    expect(yellowMove.to).toBe(38);
-    expect(yellowMove.shortcuts).toEqual([{ fromTrack: 49, toTrack: 51, fromPos: 36, toPos: 38 }]);
-    expect(yellowMove.path).toEqual([36, 38]);
-
-    // Home-lane and finish landings never trigger arrows, even if the token was on an arrow cell before.
-    const homeLane = place(turnOf(arrowGame(), 'red'), { 'red-0': 49, 'red-1': 50, 'red-2': 52 });
-    const laneRoll = applyRoll(homeLane, 1);
-    for (const id of ['red-0', 'red-1', 'red-2']) {
-      const move = laneRoll.legalMoves.find((m) => m.tokenId === id)!;
-      expect(move.shortcuts).toEqual([]);
-    }
-    expect(laneRoll.legalMoves.find((m) => m.tokenId === 'red-0')!.to).toBe(50);
-    expect(laneRoll.legalMoves.find((m) => m.tokenId === 'red-1')!.to).toBe(51);
-    expect(laneRoll.legalMoves.find((m) => m.tokenId === 'red-2')!.to).toBe(53);
-    for (const m of laneRoll.legalMoves) {
-      for (const pos of m.path) expect(pos).toBeLessThanOrEqual(FINISHED_POS);
+  it('never treats diagonal corner indicators as extra movement', () => {
+    for (const { fromTrack, toTrack } of ARROW_DIRECTION_INDICATORS) {
+      for (const color of COLORS) {
+        const rel = (fromTrack - START_INDEX[color] + 52) % 52;
+        if (rel === 0) continue;
+        const state = place(turnOf(arrowGame(), color), { [`${color}-0`]: rel - 1 });
+        const rolled = applyRoll(state, 1);
+        const move = rolled.legalMoves.find((m) => m.tokenId === `${color}-0`)!;
+        expect(move.to).toBe(rel);
+        expect(move.shortcuts).toEqual([]);
+        expect(move.path).toEqual([rel]);
+        // One normal clockwise step on the shared track: fromTrack -> toTrack.
+        expect(trackIndexFor(color, rel)).toBe(fromTrack);
+        expect((trackIndexFor(color, rel)! + 1) % 52).toBe(toTrack);
+      }
     }
   });
 
-  it('captures an opponent waiting on the shortcut destination and none on skipped cells', () => {
-    // Red-0 at 9 + 1 → raw 10 → arrow → 12 (track 51). Blue-0 waits on track 51 (blue pos 25).
-    // Yellow-0 sits on the raw landing cell (track 49 = yellow pos 36) and must NOT be captured.
-    const state = place(turnOf(arrowGame(), 'red'), {
-      'red-0': 9,
-      'blue-0': 25,
-      'yellow-0': 36,
-    });
-    expect(trackIndexFor('red', 12)).toBe(51);
-    expect(trackIndexFor('blue', 25)).toBe(51);
-    expect(trackIndexFor('red', 10)).toBe(49);
-    expect(trackIndexFor('yellow', 36)).toBe(49);
-
+  it('describes the shortcut move distinctly and logs its authoritative path and hop', () => {
+    const state = place(turnOf(arrowGame(), 'red'), { 'red-0': 47 });
     const rolled = applyRoll(state, 1);
     const move = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    expect(move.to).toBe(12);
-    expect(move.captures).toEqual(['blue-0']);
-    expect(move.shortcuts).toHaveLength(1);
-    expect(move.shortcuts[0]).toMatchObject({ fromTrack: 49, toTrack: 51, fromPos: 10, toPos: 12 });
+    expect(describeMove(rolled.state, move, 1)).toBe('Red takes its arrow shortcut into the home lane.');
 
-    const applied = applyMove(rolled.state, 'red-0');
-    const pos = (id: string) => applied.state.tokens.find((t) => t.id === id)!.pos;
-    expect(pos('red-0')).toBe(12);
-    expect(pos('blue-0')).toBe(BASE_POS);
-    expect(pos('yellow-0')).toBe(36);
-    expect(applied.capturedTokens.map((t) => t.id)).toEqual(['blue-0']);
-    expect(applied.state.lastAction).toMatchObject({
-      type: 'move',
-      color: 'red',
-      tokenId: 'red-0',
-      from: 9,
-      to: 12,
-      path: [10, 12],
-      captured: ['blue-0'],
-    });
-    expect(applied.state.lastAction?.shortcuts).toEqual(move.shortcuts);
-    expect(applied.state.lastAction?.events).toContain('capture');
-    expect(applied.extraRoll).toBe(true);
-    expect(applied.state.currentColor).toBe('red');
-  });
-
-  it('captures at the destination of a chained shortcut only when the final cell is unsafe', () => {
-    // Red-0 at 4 + 1 → raw 5 → 8 (track 47 = the red star, safe).
-    // Blue-0 waits on track 47 (blue pos 21).
-    const safeState = place(turnOf(arrowGame(), 'red'), { 'red-0': 4, 'blue-0': 21 });
-    expect(trackIndexFor('red', 8)).toBe(47);
-    expect(SAFE_TRACK_INDICES.has(47)).toBe(true);
-    const safeRolled = applyRoll(safeState, 1);
-    const safeMove = safeRolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    expect(safeMove.to).toBe(8);
-    expect(safeMove.shortcuts).toHaveLength(1);
-    expect(safeMove.shortcuts[0]).toMatchObject({ fromPos: 5, toPos: 8 });
-    expect(safeMove.captures).toEqual([]);
-
-    // With safeCells disabled, the same landing captures the opponent on the star.
-    const openRules: Partial<RuleSet> = { safeCells: false };
-    const openState = place(turnOf(arrowGame({ rules: openRules }), 'red'), {
-      'red-0': 4,
-      'blue-0': 21,
-    });
-    const openRolled = applyRoll(openState, 1);
-    const openMove = openRolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    expect(openMove.to).toBe(8);
-    expect(openMove.captures).toEqual(['blue-0']);
-    const applied = applyMove(openRolled.state, 'red-0');
-    expect(applied.state.tokens.find((t) => t.id === 'blue-0')!.pos).toBe(BASE_POS);
-    expect(applied.state.tokens.find((t) => t.id === 'red-0')!.pos).toBe(8);
-  });
-
-  it('captures every opponent sharing the shortcut destination and spares teammates', () => {
-    const twoOpponents = place(turnOf(arrowGame(), 'red'), {
-      'red-0': 9,
-      'blue-0': 25,
-      'blue-1': 25,
-    });
-    const rolled = applyRoll(twoOpponents, 1);
-    const move = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    expect(move.to).toBe(12);
-    expect([...move.captures].sort()).toEqual(['blue-0', 'blue-1']);
-    const applied = applyMove(rolled.state, 'red-0');
-    expect(applied.state.tokens.find((t) => t.id === 'blue-0')!.pos).toBe(BASE_POS);
-    expect(applied.state.tokens.find((t) => t.id === 'blue-1')!.pos).toBe(BASE_POS);
-    expect(applied.capturedTokens).toHaveLength(2);
-
-    // Yellow (Red's teammate) on the destination track 51 (yellow pos 38) is untouched and stacks.
-    const withTeammate = place(turnOf(arrowGame(), 'red'), {
-      'red-0': 9,
-      'yellow-0': 38,
-      'blue-0': 25,
-    });
-    const rolledWithTeammate = applyRoll(withTeammate, 1);
-    const mateMove = rolledWithTeammate.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    expect(mateMove.to).toBe(12);
-    expect(mateMove.captures).toEqual(['blue-0']);
-    const appliedMate = applyMove(rolledWithTeammate.state, 'red-0');
-    expect(appliedMate.state.tokens.find((t) => t.id === 'yellow-0')!.pos).toBe(38);
-    expect(appliedMate.state.tokens.find((t) => t.id === 'red-0')!.pos).toBe(12);
-    expect(appliedMate.state.tokens.find((t) => t.id === 'blue-0')!.pos).toBe(BASE_POS);
-  });
-
-  it('offers the same shortcut to multiple own tokens stacked on the arrow cell', () => {
-    const state = place(turnOf(arrowGame(), 'red'), { 'red-0': 4, 'red-1': 4, 'red-2': 20 });
-    const rolled = applyRoll(state, 1);
-    const first = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    const second = rolled.legalMoves.find((m) => m.tokenId === 'red-1')!;
-    const plain = rolled.legalMoves.find((m) => m.tokenId === 'red-2')!;
-    expect(first.to).toBe(8);
-    expect(second.to).toBe(8);
-    expect(first.shortcuts).toHaveLength(1);
-    expect(second.shortcuts).toEqual(first.shortcuts);
-    expect(plain.to).toBe(21);
-    expect(plain.shortcuts).toEqual([]);
-
-    // Moving one token leaves the other in place; both can end up resting on the same cell.
-    const applied = applyMove(rolled.state, 'red-0');
-    expect(applied.state.tokens.find((t) => t.id === 'red-0')!.pos).toBe(8);
-    expect(applied.state.tokens.find((t) => t.id === 'red-1')!.pos).toBe(4);
-    expect(applied.state.phase).toBe('awaiting_roll');
-    expect(applied.state.currentColor).toBe('green');
-  });
-
-  it('describes shortcut moves distinctly and logs them on the action record', () => {
-    const state = place(turnOf(arrowGame(), 'red'), { 'red-0': 9, 'blue-0': 25 });
-    const rolled = applyRoll(state, 1);
-    const move = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    expect(describeMove(rolled.state, move, 1)).toContain('arrow shortcut');
-    expect(describeMove(rolled.state, move, 1)).toContain('captures 1 token');
-
-    const classicState = place(turnOf(makeGame(), 'red'), { 'red-0': 9, 'blue-0': 25 });
+    const classicState = place(turnOf(makeGame(), 'red'), { 'red-0': 47 });
     const classicMove = applyRoll(classicState, 1).legalMoves.find((m) => m.tokenId === 'red-0')!;
+    expect(classicMove.to).toBe(48);
     expect(describeMove(classicState, classicMove, 1)).toBe('Red advances a token 1 step.');
 
     const applied = applyMove(rolled.state, 'red-0');
     expect(applied.state.actionSeq).toBe(2);
-    expect(applied.state.lastAction?.path).toEqual([10, 12]);
-    expect(applied.state.lastAction?.shortcuts).toEqual([
-      { fromTrack: 49, toTrack: 51, fromPos: 10, toPos: 12 },
-    ]);
+    expect(applied.state.lastAction?.to).toBe(51);
+    expect(applied.state.lastAction?.path).toEqual([48, 51]);
+    expect(applied.state.lastAction?.shortcuts).toEqual([expectedHop('red')]);
+    expect(applied.state.tokens.find((t) => t.id === 'red-0')!.pos).toBe(51);
   });
 });
 
 describe('Arrow Mode AI', () => {
-  it('prefers a chained shortcut over a shorter quiet move', () => {
-    // Red-0 at 1 + 1 → raw 2 → 5 → 8 (two hops, ends on the safe star).
-    // Red-1 at 3 + 1 → 4 (quiet).
-    const rolled = applyRoll(place(turnOf(arrowGame(), 'red'), { 'red-0': 1, 'red-1': 3 }), 1);
+  it('prefers a curved-arrow shortcut into the home lane over a quiet safe-square move', () => {
+    // Red-0 at 47 + 1 lands on 48 -> jumps to home lane 51.
+    // Red-1 at 33 + 1 lands on 34 -> track 21, a safe star.
+    const rolled = applyRoll(place(turnOf(arrowGame(), 'red'), { 'red-0': 47, 'red-1': 33 }), 1);
     const shortcutMove = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
     const quietMove = rolled.legalMoves.find((m) => m.tokenId === 'red-1')!;
-    expect(shortcutMove.to).toBe(8);
-    expect(shortcutMove.shortcuts).toHaveLength(2);
-    expect(quietMove.to).toBe(4);
-    expect(quietMove.shortcuts).toHaveLength(0);
+    expect(shortcutMove.to).toBe(51);
+    expect(shortcutMove.shortcuts).toEqual([expectedHop('red')]);
+    expect(quietMove.to).toBe(34);
+    expect(trackIndexFor('red', quietMove.to)).toBe(21);
+    expect(SAFE_TRACK_INDICES.has(21)).toBe(true);
+    expect(quietMove.shortcuts).toEqual([]);
 
     const hard = chooseAIMove(rolled.state, 'hard', rng(1));
     expect(hard.tokenId).toBe('red-0');
-    expect(hard.to).toBe(8);
-    expect(hard.shortcuts).toHaveLength(2);
+    expect(hard.to).toBe(51);
+    expect(hard.shortcuts).toHaveLength(1);
   });
 
-  it('prefers a destination capture reached through an arrow over a quiet advance', () => {
-    const rolled = applyRoll(place(turnOf(arrowGame(), 'red'), { 'red-0': 9, 'red-1': 19, 'blue-0': 25 }), 1);
-    const capturingShortcut = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-    const quietAdvance = rolled.legalMoves.find((m) => m.tokenId === 'red-1')!;
-    expect(capturingShortcut.to).toBe(12);
-    expect(capturingShortcut.captures).toEqual(['blue-0']);
-    expect(quietAdvance.to).toBe(20);
-    expect(quietAdvance.shortcuts).toEqual([]);
-    expect(quietAdvance.captures).toEqual([]);
+  it('does not treat a home-lane arrow as a threat to shared-track cells (Arrow vs Classic)', () => {
+    // Blue-0 sits on pos 47. In Classic a roll of 1 lands on track 22 (blue pos 48).
+    // In Arrow Mode that same roll triggers Blue's own curved arrow and leaves the shared track.
+    const base = place(makeGame(), { 'blue-0': 47 });
+    const arrowState: GameState = { ...base, ruleMode: 'arrow' as RuleMode };
+    const classicState: GameState = { ...base, ruleMode: 'classic' as RuleMode };
+    const blueTriggerTrack = (START_INDEX.blue + 48) % 52;
+    expect(blueTriggerTrack).toBe(22);
+    expect(trackIndexFor('blue', 48)).toBe(22);
+    expect(threatAtTrack(classicState, 'red', 22)).toBeGreaterThan(0);
+    expect(threatAtTrack(arrowState, 'red', 22)).toBe(0);
 
-    const hard = chooseAIMove(rolled.state, 'hard', rng(7));
-    expect(hard.tokenId).toBe('red-0');
-    expect(hard.captures).toEqual(['blue-0']);
-  });
-
-  it('recognizes threats that only exist through an arrow shortcut (Arrow vs Classic)', () => {
-    // Green-0 sits at pos 4 (track 4). A 6 reaches pos 10 (track 10), which is an arrow
-    // to track 12 — an 8-cell effective gap that Classic danger analysis ignores.
-    // Passing over track 11 is not a threat: it is 7 steps away and not a shortcut landing.
-    const base = place(makeGame(), { 'green-0': 4 });
-    const arrowState = { ...base, ruleMode: 'arrow' as RuleMode };
-    const classicState = { ...base, ruleMode: 'classic' as RuleMode };
-
-    expect(trackIndexFor('green', 10)).toBe(10);
-    expect(trackIndexFor('green', 12)).toBe(12);
-    expect(SAFE_TRACK_INDICES.has(12)).toBe(false);
-    expect(threatAtTrack(arrowState, 'red', 12)).toBeGreaterThan(0);
-    expect(threatAtTrack(classicState, 'red', 12)).toBe(0);
-    expect(threatAtTrack(arrowState, 'red', 11)).toBe(0);
-
-    // Safe star squares remain immune even though arrows can reach them.
-    expect(SAFE_TRACK_INDICES.has(21)).toBe(true);
-    expect(threatAtTrack({ ...arrowState, tokens: place(base, { 'green-0': 15 }).tokens }, 'red', 21)).toBe(0);
+    // An opponent early on the track (Green at pos 4) never creates phantom shortcut threats either.
+    const early = place(makeGame(), { 'green-0': 4 });
+    const earlyArrow: GameState = { ...early, ruleMode: 'arrow' as RuleMode };
+    expect(threatAtTrack(earlyArrow, 'red', 12)).toBe(0);
+    expect(threatAtTrack({ ...early, ruleMode: 'classic' as RuleMode }, 'red', 12)).toBe(0);
+    // Classic still sees the normal 1-step threat onto track 5? (4 + 1 = 5).
+    expect(threatAtTrack({ ...early, ruleMode: 'classic' as RuleMode }, 'red', 5)).toBeGreaterThan(0);
+    expect(threatAtTrack(earlyArrow, 'red', 5)).toBeGreaterThan(0);
   });
 
   it('always picks a legal move and completes full Arrow Mode AI-vs-AI matches legally', () => {
@@ -529,9 +563,10 @@ describe('Arrow Mode AI', () => {
         expect(state.legalMoves.some((m) => m.tokenId === move.tokenId)).toBe(true);
         const before = state.tokens.find((t) => t.id === move.tokenId)!.pos;
         if (before >= 0) {
+          const raw = before + state.dice!;
           expect(move.path[0]).toBe(before + 1);
           expect(move.path[move.path.length - 1]).toBe(move.to);
-          if (before + state.dice! <= FINISHED_POS) {
+          if (raw <= FINISHED_POS) {
             expect(move.path).toHaveLength(state.dice! + move.shortcuts.length);
           }
         } else {
@@ -540,12 +575,20 @@ describe('Arrow Mode AI', () => {
         }
         expect(move.shortcuts.length).toBeLessThanOrEqual(MAX_ARROW_HOPS);
         for (const hop of move.shortcuts) {
-          expect(hop.toPos).toBeGreaterThan(hop.fromPos);
-          expect(hop.toPos).toBeLessThanOrEqual(LAST_TRACK_POS);
-          expect(hop.fromTrack).toBe(trackIndexFor(state.currentColor, hop.fromPos));
-          expect(hop.toTrack).toBe(trackIndexFor(state.currentColor, hop.toPos));
+          expect(hop).toEqual(expectedHop(state.currentColor));
+          expect(hop.toPos).toBe(FIRST_HOME_LANE_POS);
+          expect(hop.toTrack).toBeNull();
+          expect(hop.fromTrack).toBe(trackIndexFor(state.currentColor, 48));
         }
-        if (move.shortcuts.length > 0) shortcutMoves += 1;
+        if (move.shortcuts.length > 0) {
+          shortcutMoves += 1;
+          expect(move.to).toBe(FIRST_HOME_LANE_POS);
+          expect(move.path.at(-1)).toBe(FIRST_HOME_LANE_POS);
+          expect(move.path).not.toContain(49);
+          expect(move.path).not.toContain(50);
+          expect(move.captures).toEqual([]);
+          expect(move.finishes).toBe(false);
+        }
         totalMoves += 1;
 
         const applied = applyMove(state, move.tokenId);
@@ -554,10 +597,11 @@ describe('Arrow Mode AI', () => {
         expect(state.tokens.every((t) => t.pos >= -1 && t.pos <= FINISHED_POS && Number.isInteger(t.pos))).toBe(true);
         expect(state.tokens.find((t) => t.id === move.tokenId)!.pos).toBe(move.to);
         for (const token of state.tokens) {
-          // No token can ever rest on a track cell at position > 50 or inside another lane.
-          if (token.pos >= 0 && token.pos <= 50) {
+          // No token can ever rest on an off-track position in the 0..50 shared-track range.
+          if (token.pos >= 0 && token.pos <= LAST_TRACK_POS) {
             const track = trackIndexFor(token.color, token.pos);
             expect(track).not.toBeNull();
+            expect(MAIN_PATH[track!]).toBeDefined();
           }
         }
         if (state.phase !== 'finished') {
@@ -593,35 +637,46 @@ describe('Classic rule-mode regression', () => {
     expect(normalizeRuleMode({ mode: 'arrow' })).toBe('classic');
   });
 
-  it('never applies arrow shortcuts to Classic legal moves on arrow cells', () => {
-    for (const raw of ARROW_LANDING_POSITIONS) {
-      if (raw - 1 < 0) continue;
-      const state = place(turnOf(makeGame(), 'red'), { 'red-0': raw - 1 });
-      const rolled = applyRoll(state, 1);
-      const move = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
-      expect(move.to).toBe(raw);
-      expect(move.shortcuts).toEqual([]);
-      expect(move.path).toEqual([raw]);
-      // Classic landing on a cell occupied by an opponent still captures there, unless safe.
-      if (raw === 10) {
-        // Red raw 10 = track 49; Blue pos 23 = track 49 (unsafe).
-        const occupied = place(turnOf(makeGame(), 'red'), { 'red-0': 9, 'blue-0': 23 });
-        const captured = applyRoll(occupied, 1).legalMoves.find((m) => m.tokenId === 'red-0')!;
-        expect(captured.to).toBe(10);
-        expect(captured.captures).toEqual(['blue-0']);
-        expect(captured.shortcuts).toEqual([]);
+  it('never applies arrow shortcuts in Classic mode on trigger, skipped, or old provisional cells', () => {
+    const landings = [2, 5, 10, 15, 18, 23, 28, 31, 36, 41, 44, 48, 49];
+    for (const color of COLORS) {
+      for (const raw of landings) {
+        if (raw - 1 < 0) continue;
+        const state = place(turnOf(makeGame(), color), { [`${color}-0`]: raw - 1 });
+        const rolled = applyRoll(state, 1);
+        const move = rolled.legalMoves.find((m) => m.tokenId === `${color}-0`)!;
+        expect(move.to).toBe(raw);
+        expect(move.shortcuts).toEqual([]);
+        expect(move.path).toEqual([raw]);
       }
     }
   });
 
-  it('computes the same moves when computeLegalMoves is called explicitly with classic mode', () => {
-    const state = place(makeGame(), { 'red-0': 1, 'red-1': 4 });
+  it('still captures normally on a curved-arrow trigger cell in Classic mode', () => {
+    // Red-0 at 47 + 1 lands on red pos 48 = track 35 in Classic. Blue-0 sits on track 35 (blue pos 9).
+    const state = place(turnOf(makeGame(), 'red'), { 'red-0': 47, 'blue-0': 9 });
+    expect(trackIndexFor('red', 48)).toBe(35);
+    expect(trackIndexFor('blue', 9)).toBe(35);
+    const rolled = applyRoll(state, 1);
+    const move = rolled.legalMoves.find((m) => m.tokenId === 'red-0')!;
+    expect(move.to).toBe(48);
+    expect(move.shortcuts).toEqual([]);
+    expect(move.captures).toEqual(['blue-0']);
+    const applied = applyMove(rolled.state, 'red-0');
+    expect(applied.state.tokens.find((t) => t.id === 'red-0')!.pos).toBe(48);
+    expect(applied.state.tokens.find((t) => t.id === 'blue-0')!.pos).toBe(BASE_POS);
+    expect(applied.state.lastAction?.shortcuts).toEqual([]);
+    expect(applied.extraRoll).toBe(true);
+  });
+
+  it('computes different legal moves only in Arrow mode for the same pos-48 landing', () => {
+    const state = place(makeGame(), { 'red-0': 47 });
     const classic = computeLegalMoves({ ...state, ruleMode: 'classic' }, 'red', 1);
-    expect(classic.map((m) => m.to)).toEqual([2, 5]);
+    expect(classic.map((m) => m.to)).toEqual([48]);
     expect(classic.every((m) => m.shortcuts.length === 0)).toBe(true);
     const arrow = computeLegalMoves({ ...state, ruleMode: 'arrow' }, 'red', 1);
-    expect(arrow.map((m) => m.to)).toEqual([8, 8]);
-    expect(arrow.every((m) => m.shortcuts.length > 0)).toBe(true);
+    expect(arrow.map((m) => m.to)).toEqual([51]);
+    expect(arrow.every((m) => m.shortcuts.length === 1)).toBe(true);
   });
 
   it('keeps classic full-match simulation free of any shortcut records', () => {

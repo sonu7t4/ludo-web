@@ -73,7 +73,7 @@ const RULE_MODE_CARDS: Array<{
   icon: typeof Dices;
 }> = [
   { id: 'classic', title: 'Classic', desc: 'Standard Ludo — no shortcuts', icon: Dices },
-  { id: 'arrow', title: 'Arrow', desc: 'Directional arrow shortcuts on the track', icon: ArrowUpRight },
+  { id: 'arrow', title: 'Arrow', desc: 'Curved arrows jump into your home lane', icon: ArrowUpRight },
 ];
 
 const DIFFICULTY_ICONS: Record<Difficulty, typeof Smile> = {

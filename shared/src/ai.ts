@@ -12,6 +12,8 @@ interface AIWeights {
   threat: number;
   escape: number;
   progress: number;
+  /** Extra value of the bonus roll earned by landing on a curved shortcut arrow. */
+  arrowBonus: number;
   noise: number;
 }
 
@@ -26,6 +28,7 @@ const WEIGHTS: Record<Difficulty, AIWeights> = {
     threat: 5,
     escape: 8,
     progress: 1.7,
+    arrowBonus: 45,
     noise: 55,
   },
   medium: {
@@ -38,6 +41,7 @@ const WEIGHTS: Record<Difficulty, AIWeights> = {
     threat: 20,
     escape: 26,
     progress: 2.4,
+    arrowBonus: 70,
     noise: 12,
   },
   hard: {
@@ -50,6 +54,7 @@ const WEIGHTS: Record<Difficulty, AIWeights> = {
     threat: 46,
     escape: 52,
     progress: 2.8,
+    arrowBonus: 100,
     noise: 0,
   },
 };
@@ -83,29 +88,14 @@ export function threatAtTrack(
     const distance = (targetTrack - opponentTrack + 52) % 52;
     // Once the opponent passes pos 50 it turns into its own home lane and can no
     // longer land on a shared-track cell, so wrapped distances are not threats.
-    if (distance >= 1 && distance <= 6 && token.pos + distance <= 50) {
-      // In Arrow Mode the opponent's token may follow a shortcut and reach a
-      // different final cell than the one its dice roll first lands on.
-      const finalPos = applyArrowShortcuts(token.color, token.pos + distance, ruleMode).to;
-      const finalTrack = trackIndexFor(token.color, finalPos);
-      if (finalTrack === targetTrack) {
-        if (state.rules.safeCells && SAFE_TRACK_INDICES.has(finalTrack!)) continue;
-        danger += 7 - distance;
-      }
-    } else if (ruleMode === 'arrow' && token.pos <= 50) {
-      // A shortcut can bridge a gap larger than 6, so also check every dice face
-      // whose raw landing cell is an arrow that jumps onto the target track.
-      for (let dice = 1; dice <= 6; dice += 1) {
-        const rawTarget = token.pos + dice;
-        if (rawTarget > 50) break;
-        const resolved = applyArrowShortcuts(token.color, rawTarget, ruleMode);
-        if (resolved.shortcuts.length === 0) continue;
-        const finalTrack = trackIndexFor(token.color, resolved.to);
-        if (finalTrack !== targetTrack) continue;
-        if (state.rules.safeCells && SAFE_TRACK_INDICES.has(finalTrack!)) continue;
-        danger += 7 - dice;
-      }
-    }
+    if (distance < 1 || distance > 6 || token.pos + distance > 50) continue;
+    // In Arrow Mode resolve the final resting cell: a curved arrow only drops a
+    // token into its own home lane, so the raw trigger cell stops being a threat.
+    const finalPos = applyArrowShortcuts(token.color, token.pos + distance, ruleMode).to;
+    const finalTrack = trackIndexFor(token.color, finalPos);
+    if (finalTrack !== targetTrack) continue;
+    if (state.rules.safeCells && SAFE_TRACK_INDICES.has(finalTrack!)) continue;
+    danger += 7 - distance;
   }
   return Math.min(danger, 14);
 }
@@ -140,12 +130,12 @@ export function scoreMove(
   }
   score += move.to * w.progress;
 
-  // Arrow Mode: shortcut hops are free progress, so give them a small explicit
-  // bonus on top of the extra distance they already add through `move.to`.
-  // Danger at the shortcut destination is still subtracted in step 5 below.
-  if (move.shortcuts.length > 0) {
+  // Arrow Mode: curved-arrow shortcuts are free progress into the home lane and
+  // now also earn an extra roll. Value both the jump and the bonus turn explicitly.
+  // Diagonal indicators and Classic moves never produce shortcut hops.
+  if (state.ruleMode === 'arrow' && move.shortcuts.length > 0) {
     const jumped = move.shortcuts.reduce((sum, hop) => sum + (hop.toPos - hop.fromPos), 0);
-    score += jumped * w.progress * 0.25 + 8 * move.shortcuts.length;
+    score += jumped * w.progress * 0.25 + 8 * move.shortcuts.length + w.arrowBonus * move.shortcuts.length;
   }
 
   // 2. Entering the board activates a token and claims a protected start square.

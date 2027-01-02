@@ -50,6 +50,11 @@ export interface PassOverlayInfo {
   onContinue: () => void;
 }
 
+interface BoardNotice {
+  text: string;
+  tone: 'arrow' | 'forfeit';
+}
+
 export interface GameScreenProps {
   state: GameState;
   modeLabel: string;
@@ -89,7 +94,7 @@ function getMoveMeta(legalMoves: LegalMove[]) {
     hasCapture: legalMoves.some((m) => m.captures.length > 0),
     hasFinish: legalMoves.some((m) => m.finishes),
     hasEnter: legalMoves.some((m) => m.from < 0),
-    hasLaneEntry: legalMoves.some((m) => m.to >= 51 && m.to < 56),
+    hasLaneEntry: legalMoves.some((m) => m.to >= 51 && m.to < 56 && m.shortcuts.length === 0),
     hasShortcut: legalMoves.some((m) => m.shortcuts.length > 0),
   };
 }
@@ -134,7 +139,7 @@ export function GameScreen({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [shortcutNotice, setShortcutNotice] = useState<string | null>(null);
+  const [boardNotice, setBoardNotice] = useState<BoardNotice | null>(null);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -188,7 +193,7 @@ export function GameScreen({
       setShowResult(false);
       setResultDismissed(false);
       setConfirmLeave(false);
-      setShortcutNotice(null);
+      setBoardNotice(null);
       return;
     }
 
@@ -201,7 +206,7 @@ export function GameScreen({
       setDisplayTokens(cloneTokens(cur.tokens));
       setDiceRolling(false);
       setAnimating(false);
-      setShortcutNotice(null);
+      setBoardNotice(null);
       if (cur.lastAction?.dice) setDiceFace(cur.lastAction.dice);
       return;
     }
@@ -214,7 +219,7 @@ export function GameScreen({
     if (action.type === 'roll') {
       const finalDice = action.dice ?? 1;
       setDisplayTokens(cloneTokens(cur.tokens));
-      setShortcutNotice(null);
+      setBoardNotice(null);
       setDiceRolling(true);
       setAnimating(true);
       setDiceFace(1 + Math.floor(Math.random() * 6));
@@ -228,7 +233,14 @@ export function GameScreen({
         setDiceFace(finalDice);
         setDiceRolling(false);
         setAnimating(false);
-        if (action.events.includes('three_sixes')) playSfx('error');
+        if (action.events.includes('three_sixes')) {
+          playSfx('error');
+          setBoardNotice({ text: 'Three consecutive sixes! Turn forfeited.', tone: 'forfeit' });
+          const noticeTimer = window.setTimeout(() => {
+            setBoardNotice((current) => (current?.tone === 'forfeit' ? null : current));
+          }, 2800);
+          timers.push(noticeTimer);
+        }
       }, DICE_ROLL_MS);
       timers.push(endTimer);
     } else if (action.type === 'move' && action.tokenId) {
@@ -256,14 +268,9 @@ export function GameScreen({
         index >= hopStart && shortcuts[index - hopStart]?.toPos === steps[index];
 
       if (shortcuts.length > 0) {
-        const totalJump = shortcuts.reduce((sum, hop) => sum + (hop.toPos - hop.fromPos), 0);
-        setShortcutNotice(
-          shortcuts.length > 1
-            ? `Arrow shortcut! ${shortcuts.length} arrows, +${totalJump} steps`
-            : `Arrow shortcut! +${totalJump} steps`,
-        );
+        setBoardNotice({ text: 'Arrow shortcut! Extra turn.', tone: 'arrow' });
       } else {
-        setShortcutNotice(null);
+        setBoardNotice(null);
       }
 
       const stepMs = steps.length > 4 ? 82 : 100;
@@ -303,7 +310,7 @@ export function GameScreen({
         const latest = stateRef.current;
         setDisplayTokens(cloneTokens(latest.tokens));
         setAnimating(false);
-        setShortcutNotice(null);
+        setBoardNotice(null);
       }, settleDelay);
       timers.push(doneTimer);
     }
@@ -438,6 +445,15 @@ export function GameScreen({
   /* Prompts, coach tips and input handlers                        */
   /* ------------------------------------------------------------ */
   const currentPlayer = state.players.find((p) => p.color === state.currentColor)!;
+  const bonusReasons = state.bonusReasons ?? [];
+  const controlsCurrent = controllableSet.has(state.currentColor) && !currentIsAutomated;
+  const bonusPending = state.phase === 'awaiting_roll' && bonusReasons.length > 0;
+  const lastMoveUnlocked = state.lastAction?.type === 'move' && (state.lastAction.from ?? 0) < 0;
+  const lastActionWasForfeit =
+    state.lastAction?.type === 'roll' && state.lastAction.events.includes('three_sixes');
+  const bonusHasArrow = bonusReasons.includes('arrow');
+  const bonusHasSix = bonusReasons.includes('six');
+  const bonusHasCapture = bonusReasons.includes('capture');
   let promptKicker = '';
   let promptTitle = '';
   let promptSub = '';
@@ -450,24 +466,63 @@ export function GameScreen({
     promptKicker = 'MATCH COMPLETE';
     promptTitle = `${teamColorLabel(state.winnerTeam ?? 1)} win!`;
     promptSub = 'Open the results or review the final board.';
+  } else if (controlsCurrent && bonusPending) {
+    promptKicker = `BONUS ROLL · ${COLOR_LABEL[state.currentColor].toUpperCase()}`;
+    if (bonusHasArrow) {
+      promptTitle = 'Arrow shortcut! Extra turn.';
+      promptSub = bonusHasSix
+        ? 'You also rolled a 6 — one bonus roll. Tap the dice to roll again.'
+        : bonusHasCapture
+          ? 'You also captured a token — one bonus roll. Tap the dice to roll again.'
+          : 'Tap the dice to roll again.';
+    } else if (bonusHasSix) {
+      promptTitle = lastMoveUnlocked ? 'Token unlocked! Roll again.' : 'You rolled a 6! Roll again.';
+      promptSub = bonusHasCapture
+        ? 'Capture bonus too — one bonus roll. Tap the dice to roll again.'
+        : 'Tap the dice to roll again.';
+    } else if (bonusHasCapture) {
+      promptTitle = 'Capture! Roll again.';
+      promptSub = 'Tap the dice to roll again.';
+    } else {
+      promptTitle = 'Bonus roll!';
+      promptSub = 'Tap the dice to roll again.';
+    }
   } else if (canRoll) {
     promptKicker = 'YOUR TURN';
-    promptTitle = 'Roll the dice';
-    promptSub = 'Tap the dice to roll';
+    promptTitle = 'Your turn.';
+    promptSub = lastActionWasForfeit ? 'Three consecutive sixes! Turn forfeited.' : 'Tap the dice to roll';
+  } else if (state.phase === 'awaiting_roll' && controlsCurrent) {
+    promptKicker = 'YOUR TURN';
+    promptTitle = lastActionWasForfeit ? 'Three consecutive sixes! Turn forfeited.' : 'Your turn.';
+    promptSub = busy ? 'Resolving the action…' : 'Tap the dice to roll';
   } else if (state.phase === 'awaiting_roll') {
     promptKicker = `${COLOR_LABEL[state.currentColor]} · ${currentPlayer.name}`;
     promptTitle = currentIsAutomated ? `${currentPlayer.name} is rolling…` : `Waiting for ${currentPlayer.name} to roll`;
-    promptSub = currentIsAutomated ? 'The AI is taking its turn' : 'The dice are coming…';
+    if (bonusPending) {
+      promptSub = bonusHasArrow
+        ? 'Arrow shortcut! Extra turn — rolling again.'
+        : bonusHasSix
+          ? 'Bonus roll from a 6 — rolling again.'
+          : bonusHasCapture
+            ? 'Capture bonus — rolling again.'
+            : 'Bonus roll — rolling again.';
+    } else {
+      promptSub = currentIsAutomated ? 'The AI is taking its turn' : 'The dice are coming…';
+    }
   } else if (canSelectToken) {
     promptKicker = `YOUR MOVE · ROLLED ${state.dice}`;
     promptTitle = `Move ${state.dice} step${state.dice === 1 ? '' : 's'}`;
     promptSub = moveMeta.hasCapture
       ? 'Capture available — pick a glowing token'
       : moveMeta.hasShortcut
-        ? 'Arrow shortcut available — pick a glowing token'
+        ? 'Arrow shortcut available — pick a glowing token for an extra turn'
         : moveMeta.hasFinish
           ? 'Finish available — pick a glowing token'
-          : 'Tap a glowing token on the board';
+          : state.dice === 6 && state.rules.sixGrantsExtraTurn
+            ? 'Rolled a 6 — pick a glowing token, then roll again'
+            : moveMeta.hasEnter
+              ? 'Unlock a token — pick a glowing token, then roll again'
+              : 'Tap a glowing token on the board';
   } else {
     promptKicker = `${COLOR_LABEL[state.currentColor]} · ${currentPlayer.name}`;
     promptTitle = `${currentPlayer.name} is choosing a move`;
@@ -481,6 +536,17 @@ export function GameScreen({
     const player = currentPlayer;
     if (controllableSet.has(state.currentColor) && !currentIsAutomated) {
       if (state.phase === 'awaiting_roll') {
+        if (bonusPending) {
+          if (bonusHasArrow) {
+            return 'Arrow shortcut bonus! The shortcut dropped your token into its home lane and you get to roll again.';
+          }
+          if (bonusHasSix) {
+            return 'Bonus roll from your 6! Roll again — but three consecutive sixes forfeits the turn.';
+          }
+          if (bonusHasCapture) {
+            return 'Capture bonus! Send another token moving with this free roll.';
+          }
+        }
         const myTokens = state.tokens.filter((t) => t.color === state.currentColor);
         if (myTokens.every((t) => t.pos < 0)) {
           return state.rules.sixToEnter
@@ -511,7 +577,7 @@ export function GameScreen({
         return 'You can enter your colored home lane. Tokens in the home lane are safe from capture.';
       }
       if (moveMeta.hasShortcut) {
-        return 'Arrow shortcut! A token that stops on an arrow square follows the arrow forward — chained arrows can carry it even further. Target rings show the final resting square.';
+        return 'Arrow shortcut! Your token lands exactly on your curved arrow square, jumps into the first square of your own home lane, and earns you an extra turn. Target rings show the final resting square.';
       }
       if (state.ruleMode === 'arrow') {
         return `Pick a highlighted token to move ${state.dice}. Target rings show where each token will rest after any arrow shortcuts — safe squares have a star.`;
@@ -597,10 +663,15 @@ export function GameScreen({
           showTargetHints={showTargetHints && state.phase === 'awaiting_move' && !finished}
           ruleMode={state.ruleMode}
         />
-        {shortcutNotice && (
-          <div className="shortcut-toast" role="status" aria-live="polite">
-            <ArrowUpRight size={16} />
-            <span>{shortcutNotice}</span>
+        {boardNotice && (
+          <div
+            className={cx('shortcut-toast', `shortcut-toast--${boardNotice.tone}`)}
+            role="status"
+            aria-live="polite"
+            data-testid="board-notice"
+          >
+            {boardNotice.tone === 'arrow' && <ArrowUpRight size={16} />}
+            <span>{boardNotice.text}</span>
           </div>
         )}
         {paused && (

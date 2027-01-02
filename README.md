@@ -18,9 +18,7 @@ I wanted it to feel like a complete game rather than just a board with dice, so 
 
 Classic is the default Ludo ruleset.
 
-Arrow is an optional ruleset that adds twelve shortcut squares to the shared track. Landing on one moves the token forward, and some arrows chain into another arrow (with a hop cap and guards so a token can never shortcut into its home lane). Captures are checked at the final landing square, not cells skipped along the way. The AI knows about shortcuts too.
-
-One honest caveat: I couldn't find a reliable official Ludo Star Arrow Mode rule sheet, so the Arrow layout here is my own house-rule version, clearly labelled in the in-game rules. If the official layout ever turns up, swapping it in mostly means editing `shared/src/board.ts`.
+Arrow follows the Ludo Star reference board (`docs/reference/ludo-star-arrow.png`). Each color has one curved arrow on the track, three squares before its home-lane entry (position 48). When that color's own token finishes its dice move exactly on its curved arrow square, it automatically jumps into the first square of its own home lane (position 51), skipping positions 49 and 50, and grants that player an extra roll. Only the matching color can use the arrow, skipped squares are never landed on (so nothing there is captured), and the jump ends on a safe home-lane square. The arrow bonus is tracked as a separate bonus reason from the six bonus (multiple conditions still grant only one extra roll per action). The four small diagonal arrows at the inner corners are visual direction guides for the normal clockwise step only — they never add movement or extra turns. The AI values the shortcuts and bonus turns, and Classic mode has no curved shortcuts or arrow bonuses.
 
 ## How it's put together
 

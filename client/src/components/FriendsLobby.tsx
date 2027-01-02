@@ -583,7 +583,7 @@ export function FriendsLobby({
                 {(
                   [
                     { id: 'classic', title: 'Classic', desc: 'Standard Ludo, no shortcuts', Icon: Dices },
-                    { id: 'arrow', title: 'Arrow', desc: 'Directional shortcut squares', Icon: ArrowUpRight },
+                    { id: 'arrow', title: 'Arrow', desc: 'Curved arrows jump into your home lane', Icon: ArrowUpRight },
                   ] as const
                 ).map(({ id, title, desc, Icon }) => (
                   <button

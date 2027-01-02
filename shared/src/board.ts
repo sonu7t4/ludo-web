@@ -1,4 +1,4 @@
-import { COLORS, LAST_TRACK_POS, type Color, type RuleMode, type RuleSet, type ShortcutHop } from './types';
+import { COLORS, FIRST_HOME_LANE_POS, type Color, type RuleMode, type RuleSet, type ShortcutHop } from './types';
 
 export const BOARD_UNITS = 15;
 export const MAIN_TRACK_LENGTH = 52;
@@ -100,64 +100,73 @@ export const TRACK_STAR_COLORS: Partial<Record<number, Color>> = {
 
 /**
  * ---------------------------------------------------------------------------
- * Arrow Mode shortcut board data (PROVISIONAL)
+ * Arrow Mode shortcut board data (verified against the Ludo Star reference)
  * ---------------------------------------------------------------------------
- * The authentic Ludo Star Arrow Mode cell layout could not be verified from any
- * accessible source while building this feature, so this layout is a deliberate,
- * clearly documented house rule set. It is symmetric (identical around all four
- * starts), lives only on plain shared-track cells (never on starts, stars, lane
- * entries or home lanes) and is the single source of truth for the client board
- * renderer, the engine, the AI and the server.
+ * The reference board (docs/reference/ludo-star-arrow.png) shows eight gray
+ * feathered arrow glyphs. Only the four large curved U-arrows are gameplay
+ * shortcuts, and each one belongs to the color whose home lane it enters:
  *
- * Per quadrant (offsets relative to that color's start index):
- *   +2  -> +5   (3 steps; +5 is itself an arrow, so this chains)
- *   +5  -> +8   (3 steps; +8 is the quadrant's safe star square)
- *   +10 -> +12  (2 steps; plain cell, just before the next start)
+ *   Color   Trigger cell  Trigger track index  Owner pos  Destination
+ *   Yellow  [6,1]         9                    48         home lane slot 1 (pos 51)
+ *   Blue    [13,6]        22                   48         home lane slot 1 (pos 51)
+ *   Red     [8,13]        35                   48         home lane slot 1 (pos 51)
+ *   Green   [1,8]         48                   48         home lane slot 1 (pos 51)
  *
- * A shortcut is only followed when the landing token stays on the shared track:
- * if the jump would cross position 50 into the mover's home lane, the arrow is
- * ignored for that move.
+ * Each shortcut is color-specific: only the owner's token, ending its dice
+ * movement exactly on its own position 48, follows the arrow over the two
+ * remaining shared-track cells (owner positions 49 and 50) into the first cell
+ * of its own home lane (owner position 51). The skipped cells are never landed
+ * on, the destination is a protected home-lane cell, and chaining is impossible
+ * because the destination is off the shared track. Classic mode ignores arrows.
  */
 export interface ArrowShortcut {
-  /** Main-track index of the arrow trigger cell. */
+  /** Color whose token activates this arrow. */
+  color: Color;
+  /** Main-track index of the trigger cell. */
   fromTrack: number;
-  /** Main-track index where the arrow drops the token. */
-  toTrack: number;
-  /** Clockwise step distance from fromTrack to toTrack. */
+  /** Owner-relative token position that triggers the jump (48). */
+  fromPos: number;
+  /** Owner-relative position after the jump (first home-lane cell, 51). */
+  toPos: number;
+  /** Positions advanced by the jump (3: 48 -> 51). */
   steps: number;
 }
 
-const ARROW_RELATIVE_HOPS: ReadonlyArray<readonly [number, number]> = [
-  [2, 5],
-  [5, 8],
-  [10, 12],
+/** Owner-relative position (three before the lane entry) that triggers a curved arrow. */
+export const ARROW_TRIGGER_POS = 48;
+
+/** Verified Ludo Star Arrow Mode shortcuts: one per color, into its own home lane. */
+export const ARROW_SHORTCUTS: readonly ArrowShortcut[] = [
+  { color: 'yellow', fromTrack: 9, fromPos: ARROW_TRIGGER_POS, toPos: FIRST_HOME_LANE_POS, steps: 3 },
+  { color: 'blue', fromTrack: 22, fromPos: ARROW_TRIGGER_POS, toPos: FIRST_HOME_LANE_POS, steps: 3 },
+  { color: 'red', fromTrack: 35, fromPos: ARROW_TRIGGER_POS, toPos: FIRST_HOME_LANE_POS, steps: 3 },
+  { color: 'green', fromTrack: 48, fromPos: ARROW_TRIGGER_POS, toPos: FIRST_HOME_LANE_POS, steps: 3 },
 ];
-
-function buildArrowShortcuts(): readonly ArrowShortcut[] {
-  const list: ArrowShortcut[] = [];
-  for (const color of COLORS) {
-    const start = START_INDEX[color];
-    for (const [fromRel, toRel] of ARROW_RELATIVE_HOPS) {
-      list.push({
-        fromTrack: (start + fromRel) % MAIN_TRACK_LENGTH,
-        toTrack: (start + toRel) % MAIN_TRACK_LENGTH,
-        steps: toRel - fromRel,
-      });
-    }
-  }
-  return list;
-}
-
-/** All Arrow Mode shortcuts, ordered by quadrant (Green, Yellow, Blue, Red). */
-export const ARROW_SHORTCUTS: readonly ArrowShortcut[] = buildArrowShortcuts();
 
 /** Lookup of arrow shortcuts by trigger track index. */
 export const ARROW_SHORTCUT_BY_TRACK: ReadonlyMap<number, ArrowShortcut> = new Map(
   ARROW_SHORTCUTS.map((shortcut) => [shortcut.fromTrack, shortcut]),
 );
 
-/** Hard safety cap on chained shortcuts in a single move (loop guard). */
-export const MAX_ARROW_HOPS = 8;
+/**
+ * Small diagonal arrows at the inner corners of the reference board. They are
+ * visual direction markers for the normal clockwise corner move (k -> k+1),
+ * shared by every color, and never add extra movement.
+ */
+export interface ArrowDirectionIndicator {
+  fromTrack: number;
+  toTrack: number;
+}
+
+export const ARROW_DIRECTION_INDICATORS: readonly ArrowDirectionIndicator[] = [
+  { fromTrack: 4, toTrack: 5 },
+  { fromTrack: 17, toTrack: 18 },
+  { fromTrack: 30, toTrack: 31 },
+  { fromTrack: 43, toTrack: 44 },
+];
+
+/** Hard safety cap on shortcut hops per move (the verified layout cannot chain). */
+export const MAX_ARROW_HOPS = 1;
 
 export interface ShortcutResolution {
   /** Final position after the dice steps and any shortcuts (equals rawTarget if none apply). */
@@ -170,38 +179,28 @@ export interface ShortcutResolution {
 
 /**
  * Resolves Arrow Mode shortcuts for a token that just finished its dice steps at
- * `rawTarget` (relative to its own start). Stops at the first non-arrow cell, when
- * a jump would enter the home lane / finish (position > 50), when an arrow would be
- * triggered twice (loop guard), or after `MAX_ARROW_HOPS` chained hops. Classic mode
- * always returns `rawTarget` unchanged.
+ * `rawTarget` (relative to its own start). A shortcut triggers only when the
+ * `color`'s own token ends exactly on owner position 48, and always drops it into
+ * the first cell of its own home lane (position 51), skipping positions 49 and 50.
+ * Other colors on the same physical cell, any other landing, home-lane/finish
+ * landings and every Classic mode move are returned unchanged.
  */
 export function applyArrowShortcuts(color: Color, rawTarget: number, ruleMode: RuleMode = 'classic'): ShortcutResolution {
-  if (ruleMode !== 'arrow' || rawTarget < 0 || rawTarget > LAST_TRACK_POS) {
-    return { to: rawTarget, path: [], shortcuts: [] };
-  }
+  const unchanged: ShortcutResolution = { to: rawTarget, path: [], shortcuts: [] };
+  if (ruleMode !== 'arrow' || rawTarget !== ARROW_TRIGGER_POS) return unchanged;
 
-  let pos = rawTarget;
-  const path: number[] = [];
-  const shortcuts: ShortcutHop[] = [];
-  const triggered = new Set<number>();
+  const fromTrack = trackIndexFor(color, rawTarget);
+  if (fromTrack === null) return unchanged;
+  const arrow = ARROW_SHORTCUT_BY_TRACK.get(fromTrack);
+  // Only the owning color may activate its own arrow, and only from its pos-48 cell.
+  if (!arrow || arrow.color !== color || arrow.fromPos !== rawTarget) return unchanged;
 
-  while (shortcuts.length < MAX_ARROW_HOPS) {
-    const track = trackIndexFor(color, pos);
-    if (track === null) break;
-    const arrow = ARROW_SHORTCUT_BY_TRACK.get(track);
-    if (!arrow || triggered.has(track)) break;
-    const nextPos = pos + arrow.steps;
-    // Never let an arrow jump into the home lane, the center, or off the shared track.
-    if (nextPos > LAST_TRACK_POS) break;
-    // Geometric sanity check: the landing track must match the authoritative arrow data.
-    if (trackIndexFor(color, nextPos) !== arrow.toTrack) break;
-    triggered.add(track);
-    shortcuts.push({ fromTrack: track, toTrack: arrow.toTrack, fromPos: pos, toPos: nextPos });
-    pos = nextPos;
-    path.push(pos);
-  }
+  const nextPos = rawTarget + arrow.steps;
+  // Defensive guard: the jump must land exactly on the first home-lane cell.
+  if (nextPos !== FIRST_HOME_LANE_POS || arrow.toPos !== nextPos) return unchanged;
 
-  return { to: pos, path, shortcuts };
+  const hop: ShortcutHop = { fromTrack, toTrack: null, fromPos: rawTarget, toPos: nextPos };
+  return { to: nextPos, path: [nextPos], shortcuts: [hop] };
 }
 
 /** The five colored home-lane cells for each player, in travel order (outermost → center). */

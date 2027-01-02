@@ -379,8 +379,8 @@
   gap: 0.55rem;
   padding: 0.85rem 0.95rem;
   border-radius: 18px;
-  border: 1px solid rgba(77, 148, 255, 0.4);
-  background: linear-gradient(140deg, rgba(77, 148, 255, 0.16), rgba(61, 139, 255, 0.05) 65%, transparent);
+  border: 1px solid rgba(128, 134, 142, 0.42);
+  background: linear-gradient(140deg, rgba(128, 134, 142, 0.2), rgba(128, 134, 142, 0.06) 65%, transparent);
 }
 
 .rules-arrow-note h4 {
@@ -394,7 +394,7 @@
 }
 
 .rules-arrow-note h4 svg {
-  color: #7db5ff;
+  color: #a4abb4;
   flex: none;
 }
 
@@ -423,7 +423,7 @@
   padding: 0.32rem 0.58rem;
   border-radius: 11px;
   background: var(--surface-3);
-  border: 1px solid rgba(77, 148, 255, 0.28);
+  border: 1px solid rgba(128, 134, 142, 0.32);
   font-family: var(--font-display);
   font-size: 0.76rem;
   font-weight: 600;
@@ -438,15 +438,8 @@
 }
 
 .rules-arrow-diagram span svg {
-  color: #2f6de0;
+  color: var(--text-2);
   flex: none;
-}
-
-.rules-arrow-note p.rules-arrow-caveat {
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.5;
-  color: var(--text-3);
 }
 
 .rules-team-pill .dot {
